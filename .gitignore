@@ -33,6 +33,9 @@ perf.data.old
 # Logs
 *.log
 
+# Local Scratch: notes and scratch space
+/notes/
+
 # IDEs and editors
 .idea/
 *.iml
