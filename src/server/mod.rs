@@ -4,8 +4,9 @@ use anyhow::Context;
 use log::{debug, error, info, warn};
 use mio::net::TcpListener as MioListener;
 use mio::{Events, Interest, Poll, Token};
+use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -22,7 +23,7 @@ use crate::protocol::{
     commands::run_commands,
     greeting::{Greeting, run_greeting},
 };
-use crate::stream::{Transport, Upgrade, detect_and_upgrade};
+use crate::stream::{Transport, Upgrade, canonical, detect_and_upgrade};
 use crate::tls::build_tls_config;
 
 /// Message sent from the accept loop to a worker thread.
@@ -96,22 +97,30 @@ impl Server {
         };
 
         // ── Bind TCP listeners ────────────────────────────────────────────────
+        let tls_addrs = if tls_cfg.is_some() { tls_addrs } else { &[] };
+        // On Linux `[::]` takes IPv4 clients too. It has to leave them to `0.0.0.0` if that
+        // is given for the same port, or the port is taken for the second of the two.
+        let has_ipv4 = |port| {
+            let ipv4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+            tcp_addrs.contains(&ipv4) || tls_addrs.contains(&ipv4)
+        };
+        let bind = |addr: &SocketAddr| {
+            let ipv6_only = addr.ip() == Ipv6Addr::UNSPECIFIED && has_ipv4(addr.port());
+            bind_listener(*addr, ipv6_only)
+        };
+
         let mut tcp_listeners = Vec::new();
         for addr in tcp_addrs {
-            let listener =
-                bind_listener(*addr).with_context(|| format!("TCP bind on {addr} failed"))?;
+            let listener = bind(addr).with_context(|| format!("TCP bind on {addr} failed"))?;
             info!("TCP listening on {addr}");
             tcp_listeners.push(listener);
         }
 
         let mut tls_listeners = Vec::new();
-        if tls_cfg.is_some() {
-            for addr in tls_addrs {
-                let listener =
-                    bind_listener(*addr).with_context(|| format!("TLS bind on {addr} failed"))?;
-                info!("TLS listening on {addr}");
-                tls_listeners.push(listener);
-            }
+        for addr in tls_addrs {
+            let listener = bind(addr).with_context(|| format!("TLS bind on {addr} failed"))?;
+            info!("TLS listening on {addr}");
+            tls_listeners.push(listener);
         }
 
         if tcp_listeners.is_empty() && tls_listeners.is_empty() {
@@ -213,6 +222,7 @@ impl Server {
                 loop {
                     match listener.accept() {
                         Ok((mio_stream, addr)) => {
+                            let addr = canonical(addr);
                             let stream: TcpStream = std::net::TcpStream::from(mio_stream);
                             let _ = stream.set_nodelay(true);
                             // Accepted sockets are non-blocking (inherited from mio);
@@ -460,11 +470,21 @@ fn is_client_disconnect(e: &io::Error) -> bool {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Bind a TCP listener on the given address.
-fn bind_listener(addr: SocketAddr) -> io::Result<TcpListener> {
-    let listener = TcpListener::bind(addr)?;
-    listener.set_nonblocking(false)?;
-    Ok(listener)
+/// Bind a TCP listener on the given address, like `TcpListener::bind`. With `ipv6_only`,
+/// `[::]` does not take IPv4 clients; without it the system decides.
+fn bind_listener(addr: SocketAddr, ipv6_only: bool) -> io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if cfg!(unix) {
+        // A restarted server gets its port back at once. On Windows it does so anyway, and
+        // the option would let another program take the port as well.
+        socket.set_reuse_address(true)?;
+    }
+    if ipv6_only {
+        socket.set_only_v6(true)?;
+    }
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    Ok(socket.into())
 }
 
 /// Truncate an address to avoid storing personal data in logs: the last

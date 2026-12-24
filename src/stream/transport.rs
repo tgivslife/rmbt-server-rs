@@ -32,10 +32,11 @@ impl Transport {
     }
 
     pub fn peer_addr(&self) -> Option<SocketAddr> {
-        match self {
-            Transport::Plain(s) => s.peer_addr().ok(),
-            Transport::Tls(s) => s.get_ref().peer_addr().ok(),
-        }
+        let tcp = match self {
+            Transport::Plain(s) => s,
+            Transport::Tls(s) => s.get_ref(),
+        };
+        tcp.peer_addr().ok().map(canonical)
     }
 
     /// Send a TLS `close_notify` (no-op for plain TCP) after a plain HTTP
@@ -46,6 +47,13 @@ impl Transport {
             let _ = s.flush();
         }
     }
+}
+
+/// The usual form of a client's address: an IPv4 client of a listener on `[::]` comes as
+/// `::ffff:a.b.c.d`, which becomes `a.b.c.d` again.
+pub fn canonical(mut addr: SocketAddr) -> SocketAddr {
+    addr.set_ip(addr.ip().to_canonical());
+    addr
 }
 
 impl Read for Transport {

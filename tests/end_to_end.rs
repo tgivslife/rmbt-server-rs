@@ -11,6 +11,8 @@ use serde_json::Value;
 
 use crate::support::client::Client;
 use crate::support::net::{Collector, TempFile, TestCert, connect};
+#[cfg(unix)]
+use crate::support::program::free_addr;
 use crate::support::program::{Program, run};
 use crate::support::{make_test_token, now_secs};
 
@@ -141,6 +143,56 @@ fn a_connection_waits_behind_a_busy_worker_while_another_is_free() {
     let mut answer = String::new();
     third.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+}
+
+// ── Listening on all addresses ──────────────────────────────────────────────────
+// Not on Windows, whose firewall would ask about it.
+
+/// What `/version` answers on `port` over IPv4 and, if this system has it, over IPv6.
+#[cfg(unix)]
+fn answers_on(port: u16) -> bool {
+    let mut local = vec!["127.0.0.1"];
+    if TcpListener::bind("[::1]:0").is_ok() {
+        local.push("::1");
+    }
+    local.iter().all(|ip| {
+        let addr = SocketAddr::new(ip.parse().unwrap(), port);
+        request(addr, "GET /version HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 200 ")
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn both_families_share_a_port() {
+    for order in [["[::]", "0.0.0.0"], ["0.0.0.0", "[::]"]] {
+        let port = free_addr().port();
+        let [first, second] = order.map(|ip| format!("{ip}:{port}"));
+        for option in ["-l", "-L"] {
+            let mut p = Program::start(&[option, &first, option, &second]);
+            assert!(p.logged("ready for connections (4 listener(s))"));
+            assert!(option == "-L" || answers_on(port), "{order:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_address_takes_both_families() {
+    for (extra, client) in [(None, "127.0.0.*"), (Some("--log-full-ip"), "127.0.0.1")] {
+        let (_, collector) = Collector::new();
+        let port = free_addr().port();
+        let (all, syslog) = (format!("[::]:{port}"), collector.addr());
+        let mut args = vec!["-l", &all, "--syslog", &syslog];
+        args.extend(extra);
+        let mut p = Program::start(&args);
+        assert_eq!(next_event(&collector).0, "lifecycle");
+
+        let mut c = Client::connect(connect(([127, 0, 0, 1], port).into()), false);
+        measure(&mut c, &token());
+        assert_eq!(next_event(&collector).1["client"], client);
+        assert!(p.logged(&format!("connection from {client}")));
+        assert!(answers_on(port));
+    }
 }
 
 // ── HTTP ────────────────────────────────────────────────────────────────────────

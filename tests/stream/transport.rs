@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::sync::Arc;
 use std::thread;
 
-use rmbt_server::stream::Transport;
+use rmbt_server::stream::{Transport, canonical};
 use rmbt_server::tls::build_tls_config;
 use rustls::version::TLS13;
 
@@ -25,6 +25,22 @@ fn plain_passes_bytes_through_and_knows_its_peer() {
     let mut rest = Vec::new();
     client.read_to_end(&mut rest).unwrap();
     assert_eq!(rest, b"defg");
+}
+
+#[test]
+fn a_mapped_ipv4_address_becomes_ipv4() {
+    for (given, expected) in [
+        ("[::ffff:203.0.113.42]:443", "203.0.113.42:443"),
+        ("203.0.113.42:443", "203.0.113.42:443"),
+        ("[2001:db8::1]:443", "[2001:db8::1]:443"),
+        ("[fe80::1%3]:443", "[fe80::1%3]:443"),
+    ] {
+        assert_eq!(
+            canonical(given.parse().unwrap()),
+            expected.parse().unwrap(),
+            "{given}"
+        );
+    }
 }
 
 /// Send "done" over TLS, with or without `close()`, and return how the client's read ends.

@@ -17,12 +17,3 @@ fn ipv6_keeps_only_first_48_bits() {
         .unwrap();
     assert_eq!(anonymise_addr(&addr), "2001:db8:85a3:*");
 }
-
-// ── Not covered by the original's tests ─────────────────────────────────────────
-
-/// As in the original: an IPv4 client on a listener for both families loses all of its address.
-#[test]
-fn a_mapped_ipv4_address_becomes_zeros() {
-    let addr: SocketAddr = "[::ffff:203.0.113.42]:443".parse().unwrap();
-    assert_eq!(anonymise_addr(&addr), "0:0:0:*");
-}

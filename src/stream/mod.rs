@@ -7,7 +7,7 @@
 mod transport;
 mod websocket_upgrade;
 
-pub use transport::Transport;
+pub use transport::{Transport, canonical};
 pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 
 use std::io::{self, BufRead, BufReader, Read, Write};
