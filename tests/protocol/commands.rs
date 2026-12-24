@@ -15,7 +15,7 @@ fn run(over_websocket: bool, talk: impl FnOnce(&mut Client)) -> (io::Result<()>,
     thread::scope(move |scope| {
         let served = scope.spawn(move || {
             let mut stats = ConnStats::new();
-            let result = run_commands(&mut stream, 1, "some-uuid", &mut stats);
+            let result = run_commands(&mut stream, 1, "some-uuid", Duration::MAX / 4, &mut stats);
             (result, stats)
         });
         talk(&mut client);

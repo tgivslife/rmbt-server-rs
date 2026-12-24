@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::thread;
 
-use rmbt_server::config::constants::GREETING;
+use rmbt_server::config::constants::{GREETING, MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
 use rmbt_server::stream::{Stream, Transport, Upgrade, detect_and_upgrade};
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
@@ -54,6 +54,57 @@ fn websocket_continues_with_frames() {
     assert_eq!(s.read_line().unwrap(), "TOKEN x");
     s.write_line("OK\n").unwrap();
     assert_eq!(client.read().unwrap(), Message::text("OK\n"));
+}
+
+/// Before the login a WebSocket message may only be as long as a line, later as a chunk.
+#[test]
+fn websocket_messages_have_a_maximum_size() {
+    let request = "GET /rmbt HTTP/1.1\r\nupgrade: WebSocket\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    let connect = || {
+        let (client, stream) = upgrade(request, WEBSOCKET_101);
+        (
+            WebSocket::from_raw_socket(client, Role::Client, None),
+            stream,
+        )
+    };
+
+    let (mut client, mut s) = connect();
+    client
+        .send(Message::text("x".repeat(MAX_LINE_LENGTH)))
+        .unwrap();
+    assert_eq!(s.read_line().unwrap().len(), MAX_LINE_LENGTH);
+    client
+        .send(Message::text("x".repeat(MAX_LINE_LENGTH + 1)))
+        .unwrap();
+    assert!(s.read_line().is_err());
+
+    // Refused because of the size it announces: the rest is not waited for.
+    let (mut client, mut s) = connect();
+    let head = [&[0x82, 0xFF][..], &(1u64 << 20).to_be_bytes()].concat();
+    client.get_mut().write_all(&head).unwrap();
+    client.get_mut().write_all(&[0; 4]).unwrap();
+    let error = s.read_line().unwrap_err().to_string();
+    assert!(error.contains("too long"), "{error}");
+
+    let chunk = MAX_CHUNK_SIZE as usize;
+    for (size, fits) in [(chunk, true), (chunk + 1, false)] {
+        let (mut client, mut s) = connect();
+        s.allow_chunks();
+        let sent = thread::spawn(move || {
+            let _ = client.send(Message::binary(vec![0; size]));
+            client
+        });
+        assert_eq!(s.read_exact(&mut vec![0; chunk]).is_ok(), fits, "{size}");
+        drop(s);
+        sent.join().unwrap();
+    }
+    // A line is still a line.
+    let (mut client, mut s) = connect();
+    s.allow_chunks();
+    client
+        .send(Message::text("x".repeat(MAX_LINE_LENGTH + 1)))
+        .unwrap();
+    assert_eq!(s.read_line().unwrap_err().kind(), ErrorKind::InvalidData);
 }
 
 #[test]

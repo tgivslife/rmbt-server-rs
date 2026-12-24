@@ -104,6 +104,25 @@ fn without_token_check_no_key_file_is_needed() {
     measure(&mut Client::connect(connect(p.tcp), false), "anything");
 }
 
+/// Messages may only be that large after the login.
+#[test]
+fn the_largest_chunk_goes_over_a_websocket() {
+    let p = Program::start(&[]);
+    let mut c = Client::connect(connect(p.tcp), true);
+    assert_eq!(c.line(), GREETING);
+    assert_eq!(c.line(), "ACCEPT TOKEN QUIT\n");
+    c.send(&format!("TOKEN {}", token()));
+    assert_eq!(c.line(), "OK\n");
+    assert_eq!(c.line(), "CHUNKSIZE 4096 4096 4194304\n");
+    assert_eq!(c.line(), ACCEPT);
+    c.send("PUTNORESULT 4194304");
+    assert_eq!(c.line(), "OK\n");
+    c.send_chunk(4_194_304, 0x00);
+    c.send_chunk(4_194_304, 0xFF);
+    assert!(c.line().starts_with("TIME "));
+    assert_eq!(c.line(), ACCEPT);
+}
+
 const GET_VERSION: &str = "GET /version HTTP/1.1\r\n\r\n";
 
 #[test]

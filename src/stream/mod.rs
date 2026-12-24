@@ -15,6 +15,8 @@ pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use tungstenite::{Message, WebSocket};
 
+use crate::config::constants::{MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
+
 // ─── Stream ──────────────────────────────────────────────────────────────────
 
 /// A connection as seen by protocol handlers.
@@ -35,7 +37,6 @@ impl Stream {
     /// Read one newline-terminated protocol line (newline is stripped).
     /// Returns an error on EOF or if the line exceeds `MAX_LINE_LENGTH`.
     pub fn read_line(&mut self) -> io::Result<String> {
-        use crate::config::constants::MAX_LINE_LENGTH;
         match self {
             Stream::Raw(br) => {
                 // Bound the read to MAX_LINE_LENGTH+1 bytes so a client cannot
@@ -72,6 +73,13 @@ impl Stream {
                 // text or binary frame (skip control frames like Ping/Pong).
                 loop {
                     match ws.read() {
+                        // As on a raw connection. After the login a message may be larger.
+                        Ok(message) if message.len() > MAX_LINE_LENGTH => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "line too long",
+                            ));
+                        }
                         Ok(Message::Text(t)) => {
                             return Ok(t.trim_end_matches('\n').trim_end_matches('\r').to_string());
                         }
@@ -179,6 +187,16 @@ impl Stream {
                     Err(e) => return Err(io::Error::other(e.to_string())),
                 }
             },
+        }
+    }
+
+    /// Accept WebSocket messages with a whole chunk from now on, not only lines.
+    pub fn allow_chunks(&mut self) {
+        if let Stream::WebSocket(ws) = self {
+            ws.set_config(|config| {
+                config.max_message_size = Some(MAX_CHUNK_SIZE as usize);
+                config.max_frame_size = Some(MAX_CHUNK_SIZE as usize);
+            });
         }
     }
 

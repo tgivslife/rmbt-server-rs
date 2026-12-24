@@ -2,6 +2,9 @@
 
 use log::LevelFilter;
 use std::net::SocketAddr;
+use std::time::Duration;
+
+use constants::{LOGIN_LIMIT_SECS, UPLOAD_LIMIT_SECS};
 
 pub mod constants;
 pub mod parser;
@@ -35,6 +38,12 @@ pub struct Config {
     /// Number of worker threads in the connection handler pool.
     pub num_workers: usize,
 
+    // ── Time limits, without a command-line option ────────────────────────────
+    /// See `LOGIN_LIMIT_SECS`.
+    pub login_limit: Duration,
+    /// See `UPLOAD_LIMIT_SECS`.
+    pub upload_limit: Duration,
+
     // ── Token authentication ──────────────────────────────────────────────────
     /// Path to the secret.key file (multi-key, one per line).
     pub secret_key_path: String,
@@ -65,6 +74,8 @@ impl Default for Config {
             tls13_only: false,
             hsts: false,
             num_workers: 200,
+            login_limit: Duration::from_secs(LOGIN_LIMIT_SECS),
+            upload_limit: Duration::from_secs(UPLOAD_LIMIT_SECS),
             secret_key_path: "secret.key".to_string(),
             check_token: true,
             v2_only: false,

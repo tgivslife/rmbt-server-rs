@@ -40,12 +40,21 @@ pub const MAX_LINE_LENGTH: usize = 1024;
 
 /// Per-socket I/O inactivity timeout (seconds) — applied as `SO_RCVTIMEO`/`SO_SNDTIMEO`.
 ///
-/// This is a per-read/write inactivity bound, not a total-session deadline. It could
+/// This is a per-read/write inactivity bound, not a total-session deadline: for those see
+/// `LOGIN_LIMIT_SECS` and `UPLOAD_LIMIT_SECS`. It could
 /// be lowered (e.g. to 10s) to tighten the slow-client / slowloris worker-hold window;
 /// the trade-off is that very slow but legitimate links get less headroom (a single
 /// blocking download write or upload chunk must then complete within the shorter
 /// window), so it is left at the reference value of 30s.
 pub const SOCKET_TIMEOUT_SECS: u64 = 30;
+
+/// How long a client may take until it has sent its token, or for a whole `/ip` or `/version`
+/// request. The time starts when a worker takes the connection, not while it is in the queue.
+pub const LOGIN_LIMIT_SECS: u64 = 30;
+
+/// How long one upload may take.
+pub const UPLOAD_LIMIT_SECS: u64 = 60;
+
 /// How many connections may wait for a free worker, for each worker there is.
 pub const QUEUE_PER_WORKER: usize = 8;
 

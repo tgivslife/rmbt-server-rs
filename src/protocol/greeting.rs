@@ -77,6 +77,9 @@ pub fn run_greeting(
         ));
     };
 
+    // The client has done its part, and may have to wait below.
+    stream.tcp().set_time_limit(None);
+
     // Split off the UUID for logging. The combined token starts with the v1
     // `<uuid>_...` prefix, so this yields the uuid for v2 tokens as well.
     let uuid = token_value.split('_').next().unwrap_or("?").to_string();
@@ -146,6 +149,7 @@ pub fn run_greeting(
     };
 
     // ── Acknowledge and advertise chunk size range ────────────────────────────
+    stream.allow_chunks();
     stream.write_line("OK\n")?;
 
     let chunksize_line = format!("CHUNKSIZE {CHUNK_SIZE} {MIN_CHUNK_SIZE} {MAX_CHUNK_SIZE}\n");

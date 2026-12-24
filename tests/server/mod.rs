@@ -1,6 +1,6 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +41,7 @@ fn a_panic_becomes_an_end_reason() {
     assert_eq!((reason, commands), ("panic", 1));
 }
 
-// ── Stopping ────────────────────────────────────────────────────────────────────
+// ── A running server ────────────────────────────────────────────────────────────
 
 const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
 
@@ -56,15 +56,14 @@ struct Running {
 }
 
 impl Running {
-    fn start(num_workers: usize) -> Self {
+    fn start(config: &Config) -> Self {
         let cert = TestCert::new();
         let keys = TempFile::new("secret label\n");
         let config = Config {
             cert_path: Some(cert.cert.path().to_string()),
             key_path: Some(cert.key.path().to_string()),
             secret_key_path: keys.path().to_string(),
-            num_workers,
-            ..Config::default()
+            ..config.clone()
         };
         let (sink, events) = Collector::new();
         let any = ["127.0.0.1:0".parse().unwrap()];
@@ -79,9 +78,27 @@ impl Running {
         }
     }
 
+    /// The end reasons in the next `count` `close` events, sorted.
+    fn ends(&self, count: usize) -> Vec<String> {
+        let mut ends: Vec<_> = std::iter::repeat_with(|| next_event(&self.events))
+            .filter(|(id, _)| id == "close")
+            .map(|(_, event)| event["end"].as_str().unwrap().to_string())
+            .take(count)
+            .collect();
+        ends.sort();
+        ends
+    }
+
     fn stop(&self) -> Instant {
         self.stop.store(true, Ordering::Relaxed);
         Instant::now()
+    }
+}
+
+fn workers(num_workers: usize) -> Config {
+    Config {
+        num_workers,
+        ..Config::default()
     }
 }
 
@@ -103,9 +120,101 @@ fn log_in<S: Read + Write>(mut c: Client<S>, early: u64) -> Client<S> {
     c
 }
 
+// ── Time limits ─────────────────────────────────────────────────────────────────
+
+/// Send `first`, then a byte every 100 ms, until the server closes the connection. Returns how
+/// long that took.
+fn drip(mut s: TcpStream, first: &[u8]) -> Duration {
+    let start = Instant::now();
+    s.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    s.write_all(first).unwrap();
+    while start.elapsed() < Duration::from_secs(5) {
+        let closed = match s.read(&mut [0; 1024]) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+        };
+        if closed || s.write_all(b"a").is_err() {
+            break;
+        }
+    }
+    start.elapsed()
+}
+
+#[test]
+fn the_login_has_a_time_limit() {
+    const UPGRADE: &str = "GET /rmbt HTTP/1.1\r\nUpgrade: RMBT\r\n\r\n";
+    let server = Running::start(&Config {
+        login_limit: Duration::from_secs(1),
+        ..workers(8)
+    });
+    let websocket = "GET /rmbt HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: a\r\n\r\n";
+    let clients = [
+        (server.tcp, b"GET /rmbt HTTP/1.1\r\nX: ".to_vec()),
+        (
+            server.tcp,
+            b"POST /ip HTTP/1.1\r\nContent-Length: 999\r\n\r\n".to_vec(),
+        ),
+        (server.tcp, format!("{UPGRADE}TOKEN ").into_bytes()),
+        // A frame of 125 bytes.
+        (
+            server.tcp,
+            [websocket.as_bytes(), &[0x81, 0xFD, 0, 0, 0, 0]].concat(),
+        ),
+        // The beginning of a TLS handshake.
+        (server.tls, vec![0x16, 3, 1, 0x40, 0, 1]),
+    ];
+    // This one is in time, but has to wait for its token to become valid.
+    let mut early = log_in(Client::connect(connect(server.tcp), false), 3);
+    let count = clients.len();
+    for client in clients.map(|(addr, first)| thread::spawn(move || drip(connect(addr), &first))) {
+        let took = client.join().unwrap();
+        assert!((950..2500).contains(&took.as_millis()), "{took:?}");
+    }
+    assert_eq!(server.ends(count), vec!["timeout"; count]);
+
+    assert_eq!(early.line(), "OK\n");
+    assert!(early.line().starts_with("CHUNKSIZE "));
+    // The limit does not apply to what comes later.
+    thread::sleep(Duration::from_millis(1500));
+    assert!(early.line().starts_with("ACCEPT GETCHUNKS "));
+    early.send("QUIT");
+    assert_eq!(early.line(), "BYE\n");
+    assert_eq!(server.ends(1), ["quit"]);
+}
+
+#[test]
+fn an_upload_has_a_time_limit() {
+    let server = Running::start(&Config {
+        upload_limit: Duration::from_secs(1),
+        ..workers(2)
+    });
+    let mut c = log_in(Client::connect(connect(server.tcp), false), 0);
+    // Each upload has a limit of its own, and what is in between does not count.
+    for command in ["PUT", "PUTNORESULT"] {
+        c.send(command);
+        assert_eq!(c.line(), "OK\n");
+        thread::sleep(Duration::from_millis(600));
+        c.send_chunk(4096, 0xFF);
+        while !c.line().starts_with("ACCEPT ") {}
+        thread::sleep(Duration::from_millis(1200));
+    }
+
+    c.send("PUTNORESULT");
+    assert_eq!(c.line(), "OK\n");
+    let start = Instant::now();
+    let Client::Raw(c) = c else { unreachable!() };
+    drip(c.into_inner(), &[0; 4096]);
+    let took = start.elapsed();
+    assert!((950..2500).contains(&took.as_millis()), "{took:?}");
+    assert_eq!(server.ends(1), ["timeout"]);
+}
+
+// ── Stopping ────────────────────────────────────────────────────────────────────
+
 #[test]
 fn connections_may_finish_after_a_stop() {
-    let server = Running::start(1);
+    let server = Running::start(&workers(1));
     let mut c = log_in(Client::connect(connect(server.tcp), false), 0);
     // This one waits behind the first, for the only worker.
     let mut next = connect(server.tcp);
@@ -141,7 +250,7 @@ fn connections_may_finish_after_a_stop() {
 /// Whatever a worker is waiting for, it stops, and the connection gets its `close` event.
 #[test]
 fn connections_that_take_too_long_are_ended() {
-    let server = Running::start(8);
+    let server = Running::start(&workers(8));
     let raw = || Client::connect(connect(server.tcp), false);
     let tls = || {
         let tcp = connect(server.tls);

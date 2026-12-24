@@ -65,12 +65,16 @@ impl Current {
         self.lock().tcp.is_open()
     }
 
+    fn end_if_overdue(&self) {
+        self.lock().tcp.end_if_overdue();
+    }
+
     /// End the connection, and keep the worker from serving another one. Returns false if
     /// there was none.
     fn close(&self) -> bool {
         let mut state = self.lock();
         state.closed = true;
-        state.tcp.end()
+        state.tcp.end("shutdown")
     }
 
     fn lock(&self) -> MutexGuard<'_, CurrentState> {
@@ -238,7 +242,7 @@ impl Server {
 
         // Register all listeners with a mio Poll instance.
         // The thread will block in poll() until a connection arrives or the
-        // 100 ms timeout expires (used to check the shutdown flag).
+        // 100 ms timeout expires (used to check the shutdown flag and the time limits).
         let mut poll = Poll::new()?;
         for (i, (listener, _)) in mio_listeners.iter_mut().enumerate() {
             poll.registry()
@@ -252,9 +256,10 @@ impl Server {
         );
 
         let mut conn_id = 0usize;
+        let mut last_check = Instant::now();
 
         loop {
-            // Block until a connection arrives or the shutdown-check timeout fires.
+            // Block until a connection arrives or the timeout for the checks fires.
             // A delivered signal (SIGINT/SIGTERM for shutdown) interrupts the
             // blocking poll() syscall with EINTR — that is not a failure: go on
             // to the shutdown-flag check below, which reacts to it.
@@ -266,6 +271,14 @@ impl Server {
 
             if self.shutdown.load(Ordering::Relaxed) {
                 break;
+            }
+
+            // Not more often than that, however many connections arrive.
+            if last_check.elapsed() >= Duration::from_millis(100) {
+                last_check = Instant::now();
+                for worker in &self.workers {
+                    worker.current.end_if_overdue();
+                }
             }
 
             for event in &events {
@@ -389,6 +402,7 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
     }
 
     let start = Instant::now();
+    tcp.set_time_limit(Some(ctx.config.login_limit));
     let mut stats = ConnStats::new();
     // Token info, set once the greeting succeeds (used in the close event).
     let mut greeting: Option<Greeting> = None;
@@ -467,7 +481,13 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
         greeting = Some(g);
 
         // Main command loop.
-        match run_commands(&mut stream, conn_id, &uuid, &mut stats) {
+        match run_commands(
+            &mut stream,
+            conn_id,
+            &uuid,
+            ctx.config.upload_limit,
+            &mut stats,
+        ) {
             Ok(()) => "quit",
             Err(e) => match e.kind() {
                 // Ordinary client-initiated closes are normal, not errors: an abrupt
@@ -487,11 +507,7 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
         }
     });
     // Whatever the session made of it, this is why it ended.
-    let end_reason = if tcp.was_ended() {
-        "shutdown"
-    } else {
-        end_reason
-    };
+    let end_reason = tcp.end_reason().unwrap_or(end_reason);
     drop(tcp); // closes the connection
 
     if let Some(s) = sink {

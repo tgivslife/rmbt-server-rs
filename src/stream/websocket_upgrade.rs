@@ -5,10 +5,11 @@ use log::debug;
 use sha1::{Digest, Sha1};
 use std::io::{self, BufReader, Read, Write};
 use tungstenite::WebSocket;
+use tungstenite::protocol::{Role, WebSocketConfig};
 
 use super::{Stream, Transport};
 use crate::config::SecretKey;
-use crate::config::constants::HSTS_HEADER;
+use crate::config::constants::{HSTS_HEADER, MAX_LINE_LENGTH};
 use crate::{ip_check, version};
 
 // RFC 6455 §1.3 magic suffix appended to Sec-WebSocket-Key before SHA-1.
@@ -170,6 +171,10 @@ fn websocket_handshake(mut transport: Transport, request: &str, hsts: &str) -> i
     // Promote the transport to a WebSocket stream using tungstenite for framing.
     // Role::Server means tungstenite expects masked frames from clients and sends
     // unmasked frames to clients (RFC 6455 §5.1).
-    let ws = WebSocket::from_raw_socket(transport, tungstenite::protocol::Role::Server, None);
+    // Until the login there are only lines, see `Stream::allow_chunks`.
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_LINE_LENGTH))
+        .max_frame_size(Some(MAX_LINE_LENGTH));
+    let ws = WebSocket::from_raw_socket(transport, Role::Server, Some(config));
     Ok(Stream::WebSocket(Box::new(ws)))
 }
