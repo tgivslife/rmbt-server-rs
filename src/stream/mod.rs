@@ -4,9 +4,11 @@
 ///
 /// Both variants implement `Read + Write` so they can be passed directly to
 /// `tungstenite::WebSocket` for WebSocket framing, or used as-is for raw RMBT.
+mod tcp;
 mod transport;
 mod websocket_upgrade;
 
+pub use tcp::{Tcp, TcpHandle};
 pub use transport::{Transport, canonical};
 pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 
@@ -189,10 +191,18 @@ impl Stream {
 
     /// Peer address, if available.
     pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
-        let transport = match self {
+        self.transport().peer_addr()
+    }
+
+    /// The connection underneath.
+    pub fn tcp(&self) -> &Tcp {
+        self.transport().tcp()
+    }
+
+    fn transport(&self) -> &Transport {
+        match self {
             Stream::Raw(br) => br.get_ref(),
             Stream::WebSocket(ws) => ws.get_ref(),
-        };
-        transport.peer_addr()
+        }
     }
 }

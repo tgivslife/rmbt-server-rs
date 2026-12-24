@@ -2,8 +2,11 @@
 
 use anyhow::Context;
 use log::{Level, LevelFilter, error, info, log_enabled};
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::flag;
+use std::io;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::AtomicBool;
 
 use rmbt_server::config::parser::parse_cli;
 use rmbt_server::events::EventSink;
@@ -11,10 +14,7 @@ use rmbt_server::logger;
 use rmbt_server::server::Server;
 
 fn main() {
-    // Build the async runtime explicitly rather than via `#[tokio::main]`, to report
-    // an error the way `report` does and not as a dump of `anyhow::Error`.
-    let runtime = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-    if let Err(e) = runtime.block_on(run()) {
+    if let Err(e) = run() {
         report(&e);
         std::process::exit(1);
     }
@@ -30,9 +30,18 @@ fn report(e: &anyhow::Error) {
     }
 }
 
+/// Ctrl+C and SIGTERM set `stop`. A second one ends the program at once.
+fn stop_on_signal(stop: &Arc<AtomicBool>) -> io::Result<()> {
+    for signal in [SIGINT, SIGTERM] {
+        // In this order, so that the first signal finds `stop` not set yet.
+        flag::register_conditional_shutdown(signal, 128 + signal, stop.clone())?;
+        flag::register(signal, stop.clone())?;
+    }
+    Ok(())
+}
+
 /// Startup and run the server. Errors are returned, not reported: `main` does that.
-#[expect(clippy::unused_async, reason = "tokio::spawn needs a runtime")]
-async fn run() -> anyhow::Result<()> {
+fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // All configuration comes from the command line.
@@ -74,15 +83,7 @@ async fn run() -> anyhow::Result<()> {
         s.startup(num_workers, tcp_listeners.len(), tls_listeners.len());
     }
 
-    // Set up a Ctrl+C / SIGTERM handler that sets the shutdown flag.
-    let shutdown = server.shutdown_signal();
-    tokio::spawn(async move {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to listen for Ctrl+C");
-        info!("shutdown signal received");
-        shutdown.store(true, Ordering::Relaxed);
-    });
+    stop_on_signal(&server.shutdown_signal()).context("cannot listen for signals")?;
 
     // Block on the accept loop until shutdown.
     server

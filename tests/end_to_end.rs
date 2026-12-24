@@ -7,10 +7,9 @@ use std::time::Duration;
 use rmbt_server::config::constants::GREETING;
 use rmbt_server::version;
 use rustls::version::{TLS12, TLS13};
-use serde_json::Value;
 
 use crate::support::client::Client;
-use crate::support::net::{Collector, TempFile, TestCert, connect};
+use crate::support::net::{Collector, TempFile, TestCert, connect, next_event};
 #[cfg(unix)]
 use crate::support::program::free_addr;
 use crate::support::program::{Program, run};
@@ -66,16 +65,6 @@ fn request(addr: SocketAddr, request: &str) -> String {
     let mut answer = Vec::new();
     let _ = s.read_to_end(&mut answer);
     String::from_utf8_lossy(&answer).into_owned()
-}
-
-/// The message ID and the JSON body of the next event.
-fn next_event(collector: &Collector) -> (String, Value) {
-    let frame = collector.next();
-    let fields: Vec<&str> = frame.splitn(8, ' ').collect();
-    (
-        fields[5].to_string(),
-        serde_json::from_str(fields[7]).unwrap(),
-    )
 }
 
 // ── Measurements ────────────────────────────────────────────────────────────────
@@ -361,18 +350,27 @@ fn a_server_that_cannot_start_says_why() {
 
 #[cfg(unix)]
 #[test]
-fn ctrl_c_stops_the_server() {
-    let mut p = Program::start(&[]);
-    assert_eq!(p.signal("INT").code(), Some(0));
-    assert!(p.logged("shutdown signal received") && p.logged("server stopped"));
+fn ctrl_c_and_sigterm_stop_the_server() {
+    for signal in ["INT", "TERM"] {
+        let mut p = Program::start(&[]);
+        p.signal(signal);
+        assert_eq!(p.ended().code(), Some(0), "{signal}");
+        assert!(p.logged("shutdown signal received") && p.logged("server stopped"));
+        assert!(!p.logged("waiting up to"), "nobody was connected");
+    }
 }
 
-/// As in the original: only Ctrl+C is handled, SIGTERM ends the process at once.
 #[cfg(unix)]
 #[test]
-fn sigterm_is_not_handled() {
-    use std::os::unix::process::ExitStatusExt;
-    let mut p = Program::start(&[]);
-    assert_eq!(p.signal("TERM").signal(), Some(15));
-    assert!(!p.logged("server stopped"));
+fn a_second_signal_ends_the_server_at_once() {
+    for (first, second, code) in [("TERM", "TERM", 143), ("TERM", "INT", 130)] {
+        let mut p = Program::start(&[]);
+        let mut c = Client::connect(connect(p.tcp), false);
+        assert_eq!(c.line(), GREETING);
+        p.signal(first);
+        assert!(p.logged("waiting up to 8 s for 1 open connection(s)"));
+        p.signal(second);
+        assert_eq!(p.ended().code(), Some(code));
+        assert!(!p.logged("server stopped"));
+    }
 }

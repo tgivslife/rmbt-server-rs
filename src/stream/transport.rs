@@ -2,41 +2,48 @@
 
 use rustls::ServerConnection;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::sync::Arc;
+
+use crate::stream::Tcp;
 
 /// Unified transport layer: either a plain TCP socket or a TLS-wrapped socket.
 ///
 /// Both variants implement `Read + Write` so that `tungstenite::WebSocket<Transport>`
 /// works for WebSocket-over-TCP and WebSocket-over-TLS with no extra boxing.
 pub enum Transport {
-    Plain(TcpStream),
+    Plain(Tcp),
     // Boxed: a `ServerConnection` holds sizeable TLS state, so keeping it inline
     // would bloat every `Transport` (and every `Stream`) to the TLS size even for
     // plain connections. The box keeps the enum small.
-    Tls(Box<rustls::StreamOwned<ServerConnection, TcpStream>>),
+    Tls(Box<rustls::StreamOwned<ServerConnection, Tcp>>),
 }
 
 impl Transport {
     /// Wrap a plain TCP stream.
-    pub fn plain(stream: TcpStream) -> Self {
-        Transport::Plain(stream)
+    pub fn plain(tcp: impl Into<Tcp>) -> Self {
+        Transport::Plain(tcp.into())
     }
 
     /// Perform a TLS server handshake and return a TLS transport.
-    pub fn tls(stream: TcpStream, tls_cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
+    pub fn tls(tcp: impl Into<Tcp>, tls_cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
         let conn = ServerConnection::new(tls_cfg).map_err(io::Error::other)?;
         Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(
-            conn, stream,
+            conn,
+            tcp.into(),
         ))))
     }
 
-    pub fn peer_addr(&self) -> Option<SocketAddr> {
-        let tcp = match self {
+    /// The connection underneath.
+    pub fn tcp(&self) -> &Tcp {
+        match self {
             Transport::Plain(s) => s,
             Transport::Tls(s) => s.get_ref(),
-        };
-        tcp.peer_addr().ok().map(canonical)
+        }
+    }
+
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        self.tcp().socket().peer_addr().ok().map(canonical)
     }
 
     /// Send a TLS `close_notify` (no-op for plain TCP) after a plain HTTP

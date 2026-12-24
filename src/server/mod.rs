@@ -8,14 +8,14 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{
-    Arc,
+    Arc, Mutex, MutexGuard, PoisonError,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::config::constants::SOCKET_TIMEOUT_SECS;
+use crate::config::constants::{SOCKET_TIMEOUT_SECS, STOP_GRACE_SECS};
 use crate::config::parser::read_secret_keys;
 use crate::config::{Config, SecretKey};
 use crate::events::{ConnStats, EventSink};
@@ -23,17 +23,57 @@ use crate::protocol::{
     commands::run_commands,
     greeting::{Greeting, run_greeting},
 };
-use crate::stream::{Transport, Upgrade, canonical, detect_and_upgrade};
+use crate::stream::{Tcp, TcpHandle, Transport, Upgrade, canonical, detect_and_upgrade};
 use crate::tls::build_tls_config;
 
-/// Message sent from the accept loop to a worker thread.
-enum Job {
-    Connection {
-        stream: TcpStream,
-        addr: SocketAddr,
-        is_tls: bool,
-    },
-    Shutdown,
+/// A connection on its way from the accept loop to a worker thread.
+struct Job {
+    stream: TcpStream,
+    addr: SocketAddr,
+    is_tls: bool,
+}
+
+/// A worker thread as seen by the accept loop.
+struct Worker {
+    jobs: mpsc::SyncSender<Job>,
+    current: Arc<Current>,
+    thread: JoinHandle<()>,
+}
+
+/// The connection a worker is serving, for ending it from outside.
+#[derive(Default)]
+struct Current(Mutex<CurrentState>);
+
+#[derive(Default)]
+struct CurrentState {
+    tcp: TcpHandle,
+    /// The worker must not serve any more connections.
+    closed: bool,
+}
+
+impl Current {
+    /// Called by the worker before it serves `tcp`. False if it must not.
+    fn set(&self, tcp: &Tcp) -> bool {
+        let mut state = self.lock();
+        state.tcp = tcp.handle();
+        !state.closed
+    }
+
+    fn is_open(&self) -> bool {
+        self.lock().tcp.is_open()
+    }
+
+    /// End the connection, and keep the worker from serving another one. Returns false if
+    /// there was none.
+    fn close(&self) -> bool {
+        let mut state = self.lock();
+        state.closed = true;
+        state.tcp.end()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, CurrentState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Shared state cloned into every worker thread.
@@ -49,7 +89,7 @@ struct WorkerCtx {
 /// The top-level server object.
 pub struct Server {
     shutdown: Arc<AtomicBool>,
-    senders: Vec<mpsc::SyncSender<Job>>,
+    workers: Vec<Worker>,
 }
 
 impl Server {
@@ -136,33 +176,39 @@ impl Server {
         };
 
         let num_workers = ctx.config.num_workers;
-        let mut senders = Vec::new();
-        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
 
         for id in 0..num_workers {
             // Bounded channel: capacity of 8 lets a worker queue several
             // connections before back-pressure kicks in, preventing drops when
             // round-robin lands on a temporarily-busy worker.
-            let (tx, rx) = mpsc::sync_channel::<Job>(8);
-            senders.push(tx);
+            let (jobs, rx) = mpsc::sync_channel::<Job>(8);
+            let current = Arc::new(Current::default());
 
             let ctx2 = ctx.clone();
-            let shutdown2 = shutdown.clone();
+            let current2 = current.clone();
 
-            thread::Builder::new()
+            let thread = thread::Builder::new()
                 .name(format!("rmbt-worker-{id}"))
                 .stack_size(2 * 1024 * 1024)
-                .spawn(move || worker_loop(id, &rx, &ctx2, &shutdown2))
+                .spawn(move || worker_loop(id, &rx, &ctx2, &current2))
                 .with_context(|| format!("cannot start worker thread {}", id + 1))?;
+            workers.push(Worker {
+                jobs,
+                current,
+                thread,
+            });
         }
 
-        Ok((Self { shutdown, senders }, tcp_listeners, tls_listeners))
+        let shutdown = Arc::new(AtomicBool::new(false));
+        Ok((Self { shutdown, workers }, tcp_listeners, tls_listeners))
     }
 
     /// Run the accept loop (blocking).  Dispatches connections round-robin to
-    /// workers.  Returns when the shutdown signal is set.
+    /// workers.  Once the shutdown signal is set, it takes no new connections, lets the
+    /// workers finish and returns.
     pub fn run(
-        &self,
+        self,
         tcp_listeners: Vec<TcpListener>,
         tls_listeners: Vec<TcpListener>,
     ) -> io::Result<()> {
@@ -202,12 +248,11 @@ impl Server {
         loop {
             // Block until a connection arrives or the shutdown-check timeout fires.
             // A delivered signal (SIGINT/SIGTERM for shutdown) interrupts the
-            // blocking poll() syscall with EINTR — that is not a failure: loop
-            // around so the shutdown-flag check below can react to it.
-            if let Err(e) = poll.poll(&mut events, Some(Duration::from_millis(100))) {
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
+            // blocking poll() syscall with EINTR — that is not a failure: go on
+            // to the shutdown-flag check below, which reacts to it.
+            if let Err(e) = poll.poll(&mut events, Some(Duration::from_millis(100)))
+                && e.kind() != io::ErrorKind::Interrupted
+            {
                 return Err(e);
             }
 
@@ -238,15 +283,15 @@ impl Server {
                             );
 
                             // Round-robin dispatch.
-                            let sender = &self.senders[next_worker % self.senders.len()];
+                            let worker = &self.workers[next_worker % self.workers.len()];
                             next_worker += 1;
 
-                            let job = Job::Connection {
+                            let job = Job {
                                 stream,
                                 addr,
                                 is_tls: *is_tls,
                             };
-                            if sender.try_send(job).is_err() {
+                            if worker.jobs.try_send(job).is_err() {
                                 debug!("all workers busy — dropping connection from {addr}");
                             }
                         }
@@ -260,11 +305,10 @@ impl Server {
             }
         }
 
-        // Signal all workers to stop.
-        for tx in &self.senders {
-            let _ = tx.try_send(Job::Shutdown);
-        }
-
+        info!("shutdown signal received");
+        // New clients are refused from here on, instead of waiting for an answer.
+        drop(mio_listeners);
+        stop_workers(self.workers);
         Ok(())
     }
 
@@ -273,49 +317,59 @@ impl Server {
     }
 }
 
+/// Let the workers finish the connections they have, and end those that take too long.
+fn stop_workers(workers: Vec<Worker>) {
+    // Without the sender of its queue, a worker ends as soon as the queue is empty.
+    let workers: Vec<_> = workers.into_iter().map(|w| (w.current, w.thread)).collect();
+    let all_ended = |time| {
+        let until = Instant::now() + time;
+        while workers.iter().any(|(_, thread)| !thread.is_finished()) {
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        true
+    };
+
+    let open = workers.iter().filter(|(c, _)| c.is_open()).count();
+    if open > 0 {
+        info!("waiting up to {STOP_GRACE_SECS} s for {open} open connection(s)");
+    }
+    if all_ended(Duration::from_secs(STOP_GRACE_SECS)) {
+        return;
+    }
+    let ended = workers.iter().filter(|(c, _)| c.close()).count();
+    warn!("ended {ended} connection(s) that were still open");
+    // They only have to log it.
+    if !all_ended(Duration::from_secs(1)) {
+        warn!("not all workers have stopped");
+    }
+}
+
 // ─── Worker thread ────────────────────────────────────────────────────────────
 
-fn worker_loop(id: usize, rx: &mpsc::Receiver<Job>, ctx: &WorkerCtx, shutdown: &AtomicBool) {
+fn worker_loop(id: usize, rx: &mpsc::Receiver<Job>, ctx: &WorkerCtx, current: &Current) {
     debug!("worker {id} started");
     // Connection counter — incrementing per worker, used for log correlation.
     let mut conn_seq: usize = 0;
 
-    loop {
-        if shutdown.load(Ordering::Relaxed) {
+    // Ends when the server stops and drops the other end of the queue.
+    for job in rx {
+        let tcp = Tcp::from(job.stream);
+        if !current.set(&tcp) {
             break;
         }
-
-        let job = match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(j) => j,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-
-        match job {
-            Job::Shutdown => break,
-            Job::Connection {
-                stream,
-                addr,
-                is_tls,
-            } => {
-                conn_seq += 1;
-                let conn_id = id * 100_000 + conn_seq;
-                handle_connection(conn_id, stream, addr, is_tls, ctx);
-            }
-        }
+        conn_seq += 1;
+        let conn_id = id * 100_000 + conn_seq;
+        handle_connection(conn_id, tcp, job.addr, job.is_tls, ctx);
     }
 
     debug!("worker {id} stopped");
 }
 
 #[expect(clippy::too_many_lines, reason = "to be split with the server module")]
-fn handle_connection(
-    conn_id: usize,
-    tcp: TcpStream,
-    addr: SocketAddr,
-    is_tls: bool,
-    ctx: &WorkerCtx,
-) {
+fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, ctx: &WorkerCtx) {
     // Client address for logs: full IP only when explicitly enabled, otherwise the
     // anonymised form (last octet for IPv4, everything past /48 for IPv6 dropped).
     let client = if ctx.config.log_full_ip {
@@ -341,9 +395,10 @@ fn handle_connection(
     let end_reason: &str = 'session: {
         // Apply socket-level I/O timeout (mirrors C's SO_RCVTIMEO/SO_SNDTIMEO).
         let timeout = Some(Duration::from_secs(SOCKET_TIMEOUT_SECS));
-        if let Err(e) = tcp
+        let socket = tcp.socket();
+        if let Err(e) = socket
             .set_read_timeout(timeout)
-            .and(tcp.set_write_timeout(timeout))
+            .and(socket.set_write_timeout(timeout))
         {
             error!("[conn {conn_id}] failed to set socket timeout: {e}");
             break 'session "timeout_setup_failed";
@@ -352,7 +407,7 @@ fn handle_connection(
         // Build transport (plain or TLS).
         let transport = if is_tls {
             if let Some(tls_cfg) = ctx.tls_cfg.as_ref() {
-                match Transport::tls(tcp, tls_cfg.clone()) {
+                match Transport::tls(tcp.clone(), tls_cfg.clone()) {
                     Ok(t) => t,
                     Err(e) => {
                         error!("[conn {conn_id}] TLS handshake failed: {e}");
@@ -364,7 +419,7 @@ fn handle_connection(
                 break 'session "no_tls_worker";
             }
         } else {
-            Transport::plain(tcp)
+            Transport::plain(tcp.clone())
         };
 
         // Perform HTTP upgrade (WebSocket or plain RMBT). HSTS is only meaningful
@@ -427,6 +482,13 @@ fn handle_connection(
             },
         }
     };
+    // Whatever the session made of it, this is why it ended.
+    let end_reason = if tcp.was_ended() {
+        "shutdown"
+    } else {
+        end_reason
+    };
+    drop(tcp); // closes the connection
 
     if let Some(s) = sink {
         let (uuid, token, secret) = match &greeting {

@@ -16,6 +16,7 @@ use rustls::pki_types::CertificateDer;
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, StreamOwned, SupportedProtocolVersion,
 };
+use serde_json::Value;
 use tungstenite::WebSocket;
 use tungstenite::protocol::Role;
 
@@ -88,6 +89,16 @@ impl Collector {
         let n = self.0.recv(&mut buf).expect("no event received");
         String::from_utf8(buf[..n].to_vec()).unwrap()
     }
+}
+
+/// The message ID and the JSON body of the next event.
+pub fn next_event(collector: &Collector) -> (String, Value) {
+    let frame = collector.next();
+    let fields: Vec<&str> = frame.splitn(8, ' ').collect();
+    (
+        fields[5].to_string(),
+        serde_json::from_str(fields[7]).unwrap(),
+    )
 }
 
 /// Send one HTTP request over a plain connection and let the server handle it. Returns the

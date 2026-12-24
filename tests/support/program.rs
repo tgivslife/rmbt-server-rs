@@ -127,9 +127,9 @@ impl Program {
         true
     }
 
-    /// Send a signal such as `INT` and wait for the program to end.
+    /// Send a signal such as `INT`.
     #[cfg(unix)]
-    pub fn signal(&mut self, name: &str) -> ExitStatus {
+    pub fn signal(&self, name: &str) {
         let kill = format!("kill -{name} {}", self.child.id());
         assert!(
             Command::new("sh")
@@ -138,7 +138,12 @@ impl Program {
                 .unwrap()
                 .success()
         );
-        wait(&mut self.child).unwrap_or_else(|| panic!("still running after {name}"))
+    }
+
+    /// Wait for the program to end.
+    #[cfg(unix)]
+    pub fn ended(&mut self) -> ExitStatus {
+        wait(&mut self.child).expect("still running")
     }
 }
 

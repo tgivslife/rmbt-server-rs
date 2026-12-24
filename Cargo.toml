@@ -33,8 +33,8 @@ name = "main"
 path = "tests/main.rs"
 
 [dependencies]
-# Async runtime — used only for Ctrl+C signal handling.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+# Ctrl+C and SIGTERM.
+signal-hook = { version = "0.4", default-features = false }
 
 # Event-driven I/O — used for the accept loop so it sleeps until a connection
 # arrives instead of busy-polling with a sleep interval.
@@ -72,6 +72,10 @@ fastrand = "2"
 
 # Ergonomic error propagation.
 anyhow = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Ending a connection while a thread waits on it.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }
 
 [dev-dependencies]
 # A fresh certificate for each TLS test, so that no private key is kept in the repository.

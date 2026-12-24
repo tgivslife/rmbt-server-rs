@@ -2,7 +2,6 @@
 
 use log::{error, info};
 use std::io;
-use std::thread;
 use std::time::Duration;
 
 use crate::config::{
@@ -106,10 +105,8 @@ pub fn run_greeting(
                         None,
                     );
                 }
-                // Sleep if the client connected slightly before the allowed start time.
-                if sleep_secs > 0 {
-                    thread::sleep(Duration::from_secs(sleep_secs));
-                }
+                // Wait if the client connected slightly before the allowed start time.
+                stream.tcp().wait(Duration::from_secs(sleep_secs))?;
                 label
             }
             rejected => {

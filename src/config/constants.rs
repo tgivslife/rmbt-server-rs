@@ -47,6 +47,11 @@ pub const MAX_LINE_LENGTH: usize = 1024;
 /// window), so it is left at the reference value of 30s.
 pub const SOCKET_TIMEOUT_SECS: u64 = 30;
 
+/// How long open connections may go on once the server is told to stop. By default `docker
+/// stop` waits ten seconds before it kills the server, which needs the rest of that time to
+/// end and report the remaining connections. Where Docker waits less, set `--stop-timeout`.
+pub const STOP_GRACE_SECS: u64 = 8;
+
 /// Token time window: how many seconds early a client may connect.
 /// The server will sleep until the token's `start_time` is reached.
 pub const MAX_ACCEPT_EARLY: i64 = 20;
