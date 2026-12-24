@@ -1,6 +1,8 @@
-// The folders here mirror `src/`. Cargo only finds files directly in `tests/`, so every
-// folder is listed below, and its files in its `mod.rs`; a file left out does not run.
+// The files here mirror `src/` and form one test program, set up in Cargo.toml. Files directly
+// in `tests/` and folders are listed below, a folder's files in its `mod.rs`; a file left out
+// does not run.
 
 mod config;
+mod events;
 mod protocol;
 mod support;

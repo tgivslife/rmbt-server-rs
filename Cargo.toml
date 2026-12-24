@@ -5,6 +5,8 @@ edition = "2021"
 description = "RMBT measurement server"
 license = "Apache-2.0"
 publish = false
+# One test program instead of one per file, see [[test]].
+autotests = false
 
 [lib]
 name = "rmbt_server"
@@ -13,6 +15,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "rmbt-server"
 path = "src/main.rs"
+
+[[test]]
+name = "main"
+path = "tests/main.rs"
 
 [dependencies]
 # HMAC-SHA1 (legacy v1 token) and HMAC-SHA256 (v2 token, open-rmbt-udp-ping schema).
