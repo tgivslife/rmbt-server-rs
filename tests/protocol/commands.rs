@@ -1,0 +1,308 @@
+use std::io::{self, ErrorKind};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rmbt_server::events::ConnStats;
+use rmbt_server::protocol::commands::run_commands;
+
+use crate::support::client::{session, Client};
+
+const ACCEPT: &str = "ACCEPT GETCHUNKS GETTIME PUT PUTNORESULT PING QUIT\n";
+
+/// Run the command loop against a client that does what `talk` says and then disconnects.
+fn run(over_websocket: bool, talk: impl FnOnce(&mut Client)) -> (io::Result<()>, ConnStats) {
+    let (mut client, mut stream) = session(over_websocket);
+    thread::scope(move |scope| {
+        let served = scope.spawn(move || {
+            let mut stats = ConnStats::new();
+            let result = run_commands(&mut stream, 1, "some-uuid", &mut stats);
+            (result, stats)
+        });
+        talk(&mut client);
+        drop(client);
+        served.join().unwrap()
+    })
+}
+
+/// Wait for the prompt and send `command`.
+fn command(c: &mut Client, command: &str) {
+    assert_eq!(c.line(), ACCEPT);
+    c.send(command);
+}
+
+fn quit(c: &mut Client) {
+    command(c, "QUIT");
+    assert_eq!(c.line(), "BYE\n");
+}
+
+/// The nanoseconds in `TIME <ns>`.
+fn time(line: &str) -> u64 {
+    let ns = line.strip_prefix("TIME ").and_then(|l| l.strip_suffix('\n'));
+    ns.and_then(|ns| ns.parse().ok()).unwrap_or_else(|| panic!("not a TIME line: {line:?}"))
+}
+
+/// Time and bytes in `TIME <ns> BYTES <bytes>`, or `None` for the final `TIME <ns>`.
+fn report(line: &str) -> Option<(u64, u64)> {
+    let (ns, bytes) = line.trim_end().strip_prefix("TIME ").unwrap().split_once(" BYTES ")?;
+    Some((ns.parse().unwrap(), bytes.parse().unwrap()))
+}
+
+/// Receive chunks up to the last one and check their last bytes.
+fn download(c: &mut Client, size: usize) -> Vec<Vec<u8>> {
+    let mut chunks = Vec::new();
+    loop {
+        let chunk = c.chunk(size);
+        let last = chunk[size - 1];
+        chunks.push(chunk);
+        match last {
+            0x00 => {}
+            0xFF => return chunks,
+            other => panic!("chunk ends with {other:#x}"),
+        }
+    }
+}
+
+// ── Ping ────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn ping() {
+    for over_websocket in [false, true] {
+        let (result, stats) = run(over_websocket, |c| {
+            for _ in 0..2 {
+                command(c, "PING");
+                assert_eq!(c.line(), "PONG\n");
+                thread::sleep(Duration::from_millis(5));
+                c.send("OK");
+                // The time from PONG to OK, so with the client's pause.
+                assert!(time(&c.line()) >= 5_000_000);
+            }
+            quit(c);
+        });
+        assert!(result.is_ok());
+        assert_eq!((stats.commands, stats.ping_count), (2, 2));
+        assert!(stats.ping_min_ns >= 5_000_000 && stats.ping_max_ns >= stats.ping_min_ns);
+    }
+}
+
+// ── Download ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn getchunks_sends_that_many_chunks() {
+    for over_websocket in [false, true] {
+        let (result, stats) = run(over_websocket, |c| {
+            for (args, count, size) in [("1", 1, 4096), ("3", 3, 4096), ("2 10000", 2, 10_000), ("1 4194304", 1, 4_194_304)] {
+                command(c, &format!("GETCHUNKS {args}"));
+                assert_eq!(download(c, size).len(), count, "{args}");
+                c.send("OK");
+                time(&c.line());
+            }
+            quit(c);
+        });
+        assert!(result.is_ok());
+        assert_eq!((stats.commands, stats.download_bytes), (4, 4 * 4096 + 20_000 + 4_194_304));
+    }
+}
+
+fn gettime(over_websocket: bool) {
+    let mut received = 0;
+    let (result, stats) = run(over_websocket, |c| {
+        let begin = Instant::now();
+        command(c, "GETTIME 1 65536");
+        while c.chunk(65_536)[65_535] == 0x00 {
+            received += 65_536;
+        }
+        received += 65_536;
+        assert!(begin.elapsed() >= Duration::from_secs(1), "{:?}", begin.elapsed());
+        c.send("OK");
+        assert!(time(&c.line()) >= 1_000_000_000);
+        quit(c);
+    });
+    assert!(result.is_ok());
+    assert_eq!(stats.download_bytes, received);
+    assert!(stats.download_ns >= 1_000_000_000);
+}
+
+#[test]
+fn gettime_sends_for_that_long() {
+    gettime(false);
+}
+
+#[test]
+fn gettime_sends_for_that_long_over_websocket() {
+    gettime(true);
+}
+
+#[test]
+fn a_chunk_size_stays_for_the_next_commands() {
+    let (result, _) = run(false, |c| {
+        for (args, size) in [("1", 4096), ("1 8192", 8192), ("1", 8192)] {
+            command(c, &format!("GETCHUNKS {args}"));
+            download(c, size);
+            c.send("OK");
+            time(&c.line());
+        }
+        command(c, "PUTNORESULT");
+        assert_eq!(c.line(), "OK\n");
+        c.send_chunk(8192, 0xFF);
+        time(&c.line());
+
+        // As in the original: also from a command that is refused for its other argument.
+        command(c, "GETCHUNKS 0 5000");
+        assert_eq!(c.line(), "ERR\n");
+        command(c, "GETCHUNKS 1");
+        download(c, 5000);
+        c.send("OK");
+        time(&c.line());
+        quit(c);
+    });
+    assert!(result.is_ok());
+}
+
+/// As in the original, though the specification asks for data that does not compress: every
+/// chunk repeats the same bytes.
+#[test]
+fn every_chunk_carries_the_same_bytes() {
+    let (result, _) = run(false, |c| {
+        command(c, "GETCHUNKS 3");
+        let chunks = download(c, 4096);
+        assert!(chunks[0].iter().any(|b| *b != chunks[0][0]));
+        assert!(chunks.iter().all(|chunk| chunk[..4095] == chunks[0][..4095]));
+        c.send("OK");
+        time(&c.line());
+        quit(c);
+    });
+    assert!(result.is_ok());
+}
+
+// ── Upload ──────────────────────────────────────────────────────────────────────
+
+#[test]
+fn put_reports_what_has_arrived() {
+    for over_websocket in [false, true] {
+        let (result, stats) = run(over_websocket, |c| {
+            command(c, "PUT");
+            assert_eq!(c.line(), "OK\n");
+            let mut before = 0;
+            for (n, last) in [(1, 0x00), (2, 0x00), (3, 0xFF)] {
+                c.send_chunk(4096, last);
+                let (ns, bytes) = report(&c.line()).unwrap();
+                assert_eq!(bytes, n * 4096);
+                assert!(ns > before);
+                before = ns;
+                thread::sleep(Duration::from_millis(3));
+            }
+            assert!(time(&c.line()) >= before);
+            quit(c);
+        });
+        assert!(result.is_ok());
+        assert_eq!((stats.commands, stats.upload_bytes), (1, 3 * 4096));
+    }
+}
+
+#[test]
+fn put_reports_at_most_once_per_millisecond() {
+    let (result, stats) = run(false, |c| {
+        command(c, "PUT");
+        assert_eq!(c.line(), "OK\n");
+        for n in 1..=300 {
+            c.send_chunk(4096, if n == 300 { 0xFF } else { 0x00 });
+        }
+        let mut reports = Vec::new();
+        while let Some(r) = report(&c.line()) {
+            reports.push(r);
+        }
+        assert_eq!(reports[0].1, 4096);
+        for pair in reports.windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= 1_000_000, "{pair:?}");
+            assert!(pair[1].1 > pair[0].1, "{pair:?}");
+        }
+        quit(c);
+    });
+    assert!(result.is_ok());
+    assert_eq!(stats.upload_bytes, 300 * 4096);
+}
+
+#[test]
+fn putnoresult_reports_only_the_end() {
+    for over_websocket in [false, true] {
+        let (result, stats) = run(over_websocket, |c| {
+            command(c, "PUTNORESULT 4194304");
+            assert_eq!(c.line(), "OK\n");
+            c.send_chunk(4_194_304, 0x00);
+            c.send_chunk(4_194_304, 0xFF);
+            time(&c.line());
+            quit(c);
+        });
+        assert!(result.is_ok());
+        assert_eq!((stats.commands, stats.upload_bytes), (1, 2 * 4_194_304));
+    }
+}
+
+// ── Errors ──────────────────────────────────────────────────────────────────────
+
+#[test]
+fn invalid_arguments_get_err_and_the_session_goes_on() {
+    let refused = [
+        "GETCHUNKS", "GETCHUNKS 0", "GETCHUNKS 300001", "GETCHUNKS x", "GETCHUNKS 1 4095", "GETCHUNKS 1 4194305",
+        "GETTIME", "GETTIME 0", "GETTIME 31", "GETTIME -1", "GETTIME 1 x", "PUT 100", "PUTNORESULT x",
+    ];
+    for over_websocket in [false, true] {
+        let (result, stats) = run(over_websocket, |c| {
+            for line in refused {
+                command(c, line);
+                assert_eq!(c.line(), "ERR\n", "{line}");
+            }
+            quit(c);
+        });
+        assert!(result.is_ok());
+        assert_eq!(stats.commands as usize, refused.len());
+        assert_eq!((stats.download_bytes, stats.upload_bytes), (0, 0));
+    }
+}
+
+#[test]
+fn unknown_commands_get_err_and_are_not_counted() {
+    let (result, stats) = run(false, |c| {
+        for line in ["HELLO", "ping", "", "TOKEN x"] {
+            command(c, line);
+            assert_eq!(c.line(), "ERR\n", "{line:?}");
+        }
+        quit(c);
+    });
+    assert!(result.is_ok());
+    assert_eq!(stats.commands, 0);
+}
+
+#[test]
+fn without_the_clients_ok_there_is_no_time() {
+    let (result, stats) = run(false, |c| {
+        command(c, "PING");
+        assert_eq!(c.line(), "PONG\n");
+        c.send("NO");
+        assert_eq!(c.line(), "ERR\n");
+        command(c, "GETCHUNKS 1");
+        download(c, 4096);
+        c.send("NO");
+        assert_eq!(c.line(), "ERR\n");
+        quit(c);
+    });
+    assert!(result.is_ok());
+    // The download was sent and counts, the ping does not.
+    assert_eq!((stats.commands, stats.ping_count, stats.download_bytes), (2, 0, 4096));
+}
+
+#[test]
+fn a_client_that_disconnects_ends_the_loop() {
+    let (result, _) = run(false, |c| assert_eq!(c.line(), ACCEPT));
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
+
+    // In the middle of an upload.
+    let (result, stats) = run(false, |c| {
+        command(c, "PUTNORESULT");
+        assert_eq!(c.line(), "OK\n");
+        c.send_chunk(4096, 0x00);
+        c.send_chunk(100, 0x00);
+    });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
+    assert_eq!(stats.upload_bytes, 0);
+}

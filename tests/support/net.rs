@@ -1,7 +1,7 @@
 //! Local connections and a throwaway certificate for the tests.
 
-use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::io::{self, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -9,9 +9,12 @@ use std::thread;
 use std::time::Duration;
 
 use rmbt_server::config::SecretKey;
-use rmbt_server::stream::{detect_and_upgrade, Transport, Upgrade};
+use rmbt_server::events::EventSink;
+use rmbt_server::stream::{detect_and_upgrade, Stream, Transport, Upgrade};
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, SupportedProtocolVersion};
+use tungstenite::protocol::Role;
+use tungstenite::WebSocket;
 
 /// A connected pair of sockets: (client, server). Reads and writes give up after five
 /// seconds, so that a mistake fails the test instead of hanging it.
@@ -25,6 +28,37 @@ pub fn tcp_pair() -> (TcpStream, TcpStream) {
         s.set_nodelay(true).unwrap();
     }
     (client, server)
+}
+
+/// A raw stream on the server's side, and the client's socket.
+pub fn raw() -> (TcpStream, Stream) {
+    let (client, server) = tcp_pair();
+    (client, Stream::Raw(BufReader::new(Transport::plain(server))))
+}
+
+/// A WebSocket stream on the server's side, and the client's WebSocket.
+pub fn websocket() -> (WebSocket<TcpStream>, Stream) {
+    let (client, server) = tcp_pair();
+    let server = WebSocket::from_raw_socket(Transport::plain(server), Role::Server, None);
+    (WebSocket::from_raw_socket(client, Role::Client, None), Stream::WebSocket(Box::new(server)))
+}
+
+/// Receives the events of a sink, as a syslog collector would.
+pub struct Collector(UdpSocket);
+
+impl Collector {
+    pub fn new() -> (EventSink, Self) {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        (EventSink::new(socket.local_addr().unwrap()).unwrap(), Self(socket))
+    }
+
+    /// The next datagram.
+    pub fn next(&self) -> String {
+        let mut buf = [0u8; 4096];
+        let n = self.0.recv(&mut buf).expect("no event received");
+        String::from_utf8(buf[..n].to_vec()).unwrap()
+    }
 }
 
 /// Send one HTTP request over a plain connection and let the server handle it. Returns the

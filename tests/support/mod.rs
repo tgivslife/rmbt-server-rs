@@ -3,6 +3,7 @@
 //! Builds tokens and signatures the way the control server issues and checks them. Kept apart from the server's own
 //! code on purpose, so that a mistake there does not cancel out in the tests.
 
+pub mod client;
 pub mod net;
 
 use std::net::IpAddr;

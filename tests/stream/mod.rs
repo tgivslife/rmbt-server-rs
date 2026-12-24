@@ -1,28 +1,12 @@
 mod transport;
 mod websocket_upgrade;
 
-use std::io::{BufReader, ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::io::{ErrorKind, Read, Write};
 
 use rmbt_server::config::constants::MAX_LINE_LENGTH;
-use rmbt_server::stream::{Stream, Transport};
-use tungstenite::protocol::Role;
-use tungstenite::{Message, WebSocket};
+use tungstenite::Message;
 
-use crate::support::net::tcp_pair;
-
-/// A raw stream on the server's side, and the client's socket.
-fn raw() -> (TcpStream, Stream) {
-    let (client, server) = tcp_pair();
-    (client, Stream::Raw(BufReader::new(Transport::plain(server))))
-}
-
-/// A WebSocket stream on the server's side, and the client's WebSocket.
-fn websocket() -> (WebSocket<TcpStream>, Stream) {
-    let (client, server) = tcp_pair();
-    let server = WebSocket::from_raw_socket(Transport::plain(server), Role::Server, None);
-    (WebSocket::from_raw_socket(client, Role::Client, None), Stream::WebSocket(Box::new(server)))
-}
+use crate::support::net::{raw, websocket};
 
 #[test]
 fn a_stream_knows_its_kind_and_peer() {

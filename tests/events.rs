@@ -2,10 +2,11 @@
 
 //! The events are checked as a collector receives them: sent to a UDP socket of the test.
 
-use std::net::UdpSocket;
 use std::time::Duration;
 
 use rmbt_server::events::{ConnStats, EventSink};
+
+use crate::support::net::Collector;
 
 /// One received datagram, split into its RFC 5424 fields.
 struct Event {
@@ -21,13 +22,9 @@ struct Event {
 
 /// Run `send` with a sink and return the one event it sends.
 fn receive(send: impl FnOnce(&EventSink)) -> Event {
-    let collector = UdpSocket::bind("127.0.0.1:0").unwrap();
-    collector.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    send(&EventSink::new(collector.local_addr().unwrap()).unwrap());
-
-    let mut buf = [0u8; 4096];
-    let n = collector.recv(&mut buf).expect("no event received");
-    let frame = std::str::from_utf8(&buf[..n]).unwrap();
+    let (sink, collector) = Collector::new();
+    send(&sink);
+    let frame = collector.next();
     let mut fields = frame.splitn(8, ' ').map(str::to_string);
     let mut next = || fields.next().unwrap_or_else(|| panic!("field missing in {frame}"));
     Event {
