@@ -5,8 +5,10 @@
 /// Both variants implement `Read + Write` so they can be passed directly to
 /// `tungstenite::WebSocket` for WebSocket framing, or used as-is for raw RMBT.
 mod transport;
+mod websocket_upgrade;
 
 pub use transport::Transport;
+pub use websocket_upgrade::{detect_and_upgrade, Upgrade};
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use tungstenite::{Message, WebSocket};

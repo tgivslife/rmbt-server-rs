@@ -1,11 +1,15 @@
 //! Local connections and a throwaway certificate for the tests.
 
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
+use rmbt_server::config::SecretKey;
+use rmbt_server::stream::{detect_and_upgrade, Transport, Upgrade};
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, SupportedProtocolVersion};
 
@@ -21,6 +25,26 @@ pub fn tcp_pair() -> (TcpStream, TcpStream) {
         s.set_nodelay(true).unwrap();
     }
     (client, server)
+}
+
+/// Send one HTTP request over a plain connection and let the server handle it. Returns the
+/// whole response, and the server's result: the log summary for `/ip` and `/version`, the kind of
+/// stream after an upgrade. The client sends nothing after the request.
+pub fn serve(request: &str, add_hsts: bool, keys: &[SecretKey]) -> (String, io::Result<String>) {
+    let (mut client, server) = tcp_pair();
+    thread::scope(|scope| {
+        let served = scope.spawn(move || {
+            detect_and_upgrade(Transport::plain(server), add_hsts, keys, 1).map(|done| match done {
+                Upgrade::Rmbt(stream) => stream.kind_name().to_string(),
+                Upgrade::IpCheck(summary) | Upgrade::Version(summary) => summary,
+            })
+        });
+        client.write_all(request.as_bytes()).unwrap();
+        let _ = client.shutdown(Shutdown::Write);
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        (response, served.join().unwrap())
+    })
 }
 
 /// A file in the temporary directory that is removed again at the end of the test.

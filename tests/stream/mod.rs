@@ -1,4 +1,5 @@
 mod transport;
+mod websocket_upgrade;
 
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
