@@ -1,0 +1,23 @@
+[package]
+name = "rmbt-server"
+version = "0.0.0-dev"
+edition = "2021"
+description = "RMBT measurement server"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "rmbt_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rmbt-server"
+path = "src/main.rs"
+
+[dependencies]
+# Logging framework (structured, level-filtered).
+log = "0.4"
+
+# Pre-allocated random chunk buffers (download test data).
+lazy_static = "1"
+fastrand    = "2"

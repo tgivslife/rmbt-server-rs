@@ -1,0 +1,9 @@
+rmbt-server
+
+This project is based on open-rmbt-server v1.10.1 (commit db260d8),
+the RMBT measurement server by RTR-NetTest, Austrian Regulatory Authority
+for Broadcasting and Telecommunications (RTR):
+https://github.com/rtr-nettest/open-rmbt-server
+
+The original is licensed under the Apache License, Version 2.0; see LICENSE.
+Files taken from it have been modified and say so at the top.
