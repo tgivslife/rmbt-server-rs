@@ -20,7 +20,7 @@ use crate::config::{Config, SecretKey};
 pub fn read_secret_keys(path: &str) -> anyhow::Result<Vec<SecretKey>> {
     use std::fs;
     let content = fs::read_to_string(path)
-        .map_err(|e| anyhow::anyhow!("cannot open secret key file '{}': {}", path, e))?;
+        .map_err(|e| anyhow::anyhow!("cannot open secret key file '{path}': {e}"))?;
 
     let mut keys = Vec::new();
     for line in content.lines() {
@@ -41,7 +41,7 @@ pub fn read_secret_keys(path: &str) -> anyhow::Result<Vec<SecretKey>> {
         }
     }
     if keys.is_empty() {
-        return Err(anyhow::anyhow!("no valid keys found in '{}'", path));
+        return Err(anyhow::anyhow!("no valid keys found in '{path}'"));
     }
     Ok(keys)
 }
@@ -58,6 +58,7 @@ pub struct Cli {
 
 /// Parse the command-line arguments into the final configuration.
 /// Returns `None` if the process should exit after printing (--help/--version).
+#[expect(clippy::too_many_lines, reason = "a flat list of the options")]
 pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
     // All settings start from the built-in defaults and are overridden by flags.
     let mut config = Config::default();
@@ -100,7 +101,7 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
             "-S" => {
                 i += 1;
                 if i < args.len() {
-                    config.secret_key_path = args[i].clone();
+                    config.secret_key_path.clone_from(&args[i]);
                 }
             }
             "-t" => {
@@ -140,7 +141,7 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
                 return Ok(None);
             }
             unknown => {
-                eprintln!("unknown option '{}'\n", unknown);
+                eprintln!("unknown option '{unknown}'\n");
                 print_help();
                 std::process::exit(1);
             }
@@ -192,7 +193,7 @@ pub fn parse_addr(s: &str) -> anyhow::Result<SocketAddr> {
     if let Ok(port) = s.parse::<u16>() {
         return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port));
     }
-    Err(anyhow::anyhow!("invalid address: '{}'", s))
+    Err(anyhow::anyhow!("invalid address: '{s}'"))
 }
 
 /// Parse a syslog target of the form `IP` or `IP:port` (port defaults to 514).
@@ -206,8 +207,7 @@ pub fn parse_syslog_target(s: &str) -> anyhow::Result<SocketAddr> {
         return Ok(SocketAddr::new(ip, 514));
     }
     Err(anyhow::anyhow!(
-        "invalid syslog target: '{}' (expected IP or IP:port)",
-        s
+        "invalid syslog target: '{s}' (expected IP or IP:port)"
     ))
 }
 

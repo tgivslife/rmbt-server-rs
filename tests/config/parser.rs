@@ -13,7 +13,8 @@ fn cli(args: &[&str]) -> Cli {
 }
 
 fn try_cli(args: &[&str]) -> anyhow::Result<Option<Cli>> {
-    parse_cli(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    parse_cli(&args)
 }
 
 fn addrs(list: &[&str]) -> Vec<SocketAddr> {
@@ -48,7 +49,7 @@ impl Drop for KeyFile {
 #[test]
 fn without_options_only_the_default_tls_addresses_are_set() {
     let c = cli(&[]);
-    assert!(c.tcp_addrs.is_empty());
+    assert_eq!(c.tcp_addrs, addrs(&[]));
     assert_eq!(c.tls_addrs, addrs(&["[::]:443", "0.0.0.0:443"]));
     assert_eq!(c.config.num_workers, 200);
     assert_eq!(c.config.secret_key_path, "secret.key");

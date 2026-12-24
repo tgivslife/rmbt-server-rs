@@ -38,7 +38,7 @@ impl Transport {
         }
     }
 
-    /// Send a TLS close_notify (no-op for plain TCP) after a plain HTTP
+    /// Send a TLS `close_notify` (no-op for plain TCP) after a plain HTTP
     /// response, so the client sees a clean end of stream.
     pub fn close(&mut self) {
         if let Transport::Tls(s) = self {

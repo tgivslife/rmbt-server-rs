@@ -16,6 +16,7 @@ const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
 /// UUID, token type and key label of an accepted client, or the kind of error.
 type Outcome = Result<(String, &'static str, String), ErrorKind>;
 
+#[expect(clippy::unnecessary_wraps, reason = "compared with an Outcome")]
 fn accepted(uuid: &str, token_type: &'static str, label: &str) -> Outcome {
     Ok((uuid.into(), token_type, label.into()))
 }

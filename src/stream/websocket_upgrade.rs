@@ -144,12 +144,9 @@ fn websocket_handshake(mut transport: Transport, request: &str, hsts: &str) -> i
     let key = request
         .lines()
         .find_map(|line| {
-            let lower = line.to_ascii_lowercase();
-            if lower.starts_with("sec-websocket-key:") {
-                Some(line[lower.find(':').unwrap() + 1..].trim().to_string())
-            } else {
-                None
-            }
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("sec-websocket-key")
+                .then(|| value.trim().to_string())
         })
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing Sec-WebSocket-Key"))?;
 

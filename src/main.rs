@@ -24,15 +24,15 @@ fn main() {
 
 /// Startup and run the server. Returns `Err(())` if the process should exit with
 /// a failure code; the underlying error has already been reported to the user.
+#[expect(clippy::unused_async, reason = "tokio::spawn needs a runtime")]
 async fn run() -> Result<(), ()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     // All configuration comes from the command line.
     // Returns None if --help or --version was printed.
     // (Logging is not yet initialised here, so report on stderr.)
-    let cli = match parse_cli(&args).map_err(|e| eprintln!("error: {e}"))? {
-        Some(c) => c,
-        None => return Ok(()),
+    let Some(cli) = parse_cli(&args).map_err(|e| eprintln!("error: {e}"))? else {
+        return Ok(());
     };
     let config = cli.config;
 
@@ -69,7 +69,7 @@ async fn run() -> Result<(), ()> {
     // Server::new already logs a dedicated `error!` for each failure path, so we
     // just propagate the exit code here without reporting the error a second time.
     let (server, tcp_listeners, tls_listeners) =
-        Server::new(config, cli.tcp_addrs, cli.tls_addrs, sink.clone()).map_err(|_| ())?;
+        Server::new(config, &cli.tcp_addrs, &cli.tls_addrs, sink.clone()).map_err(|_| ())?;
 
     if let Some(s) = &sink {
         s.startup(num_workers, tcp_listeners.len(), tls_listeners.len());

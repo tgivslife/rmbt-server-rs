@@ -30,7 +30,7 @@ pub fn make_v1(key: &str, uuid: &str, start: i64) -> String {
     format!("{data}_{}", B64.encode(mac.finalize().into_bytes()))
 }
 
-/// The bare v2 token, bound to `ip`, like makeToken.py / RmbtUdpTokenFactory:
+/// The bare v2 token, bound to `ip`, like makeToken.py / `RmbtUdpTokenFactory`:
 /// base64 of `time(4) ‖ HMAC-SHA256(time)[..8] ‖ HMAC-SHA256(time ‖ ip16)[..4]`.
 pub fn v2_bare(key: &str, ip: IpAddr, time: u32) -> String {
     let time = time.to_be_bytes();

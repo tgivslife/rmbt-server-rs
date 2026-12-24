@@ -22,17 +22,17 @@ pub fn build_tls_config(
 ) -> anyhow::Result<ServerConfig> {
     // Load certificate chain.
     let cert_chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
-        .map_err(|e| anyhow::anyhow!("cannot open cert file '{}': {}", cert_path, e))?
+        .map_err(|e| anyhow::anyhow!("cannot open cert file '{cert_path}': {e}"))?
         .collect::<Result<_, _>>()
-        .map_err(|e| anyhow::anyhow!("failed to parse certs from '{}': {}", cert_path, e))?;
+        .map_err(|e| anyhow::anyhow!("failed to parse certs from '{cert_path}': {e}"))?;
 
     if cert_chain.is_empty() {
-        return Err(anyhow::anyhow!("no certificates found in '{}'", cert_path));
+        return Err(anyhow::anyhow!("no certificates found in '{cert_path}'"));
     }
 
     // Load the first private key: PKCS#8, RSA (PKCS#1) or EC (SEC1).
     let private_key = PrivateKeyDer::from_pem_file(key_path)
-        .map_err(|e| anyhow::anyhow!("no usable private key in '{}': {}", key_path, e))?;
+        .map_err(|e| anyhow::anyhow!("no usable private key in '{key_path}': {e}"))?;
 
     // Restrict the offered protocol versions when requested.
     let versions = if tls13_only {

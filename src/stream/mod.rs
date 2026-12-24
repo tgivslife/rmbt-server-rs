@@ -86,7 +86,7 @@ impl Stream {
                         Ok(Message::Close(_)) => {
                             return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
                         }
-                        Ok(_) => continue, // ping/pong/continuation
+                        Ok(_) => {} // ping/pong/continuation
                         Err(tungstenite::Error::Io(e)) => return Err(e),
                         Err(e) => return Err(io::Error::other(e.to_string())),
                     }
@@ -143,7 +143,7 @@ impl Stream {
                         Ok(Message::Close(_)) => {
                             return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
                         }
-                        Ok(_) => continue,
+                        Ok(_) => {} // ping/pong/continuation
                         Err(tungstenite::Error::Io(e)) => return Err(e),
                         Err(e) => return Err(io::Error::other(e.to_string())),
                     }
@@ -172,7 +172,7 @@ impl Stream {
                         return Ok(n);
                     }
                     Ok(Message::Close(_)) => return Ok(0),
-                    Ok(_) => continue,
+                    Ok(_) => {} // ping/pong/continuation
                     Err(tungstenite::Error::Io(e)) => return Err(e),
                     Err(e) => return Err(io::Error::other(e.to_string())),
                 }

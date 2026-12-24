@@ -8,6 +8,18 @@ publish = false
 # One test program instead of one per file, see [[test]].
 autotests = false
 
+[lints.clippy]
+# The group has a lower priority, so that the single rules can override it.
+pedantic = { level = "warn", priority = -1 }
+# Panics on an unexpected value. Allowed in the tests, see tests/main.rs.
+unwrap_used = "warn"
+# An "Errors" section for each function that can fail would repeat its description.
+missing_errors_doc = "allow"
+# #[must_use] on every function with a result: meant for libraries.
+must_use_candidate = "allow"
+# push_str(&format!(..)) is easier to read than write!, whose result would have to be ignored.
+format_push_string = "allow"
+
 [lib]
 name = "rmbt_server"
 path = "src/lib.rs"

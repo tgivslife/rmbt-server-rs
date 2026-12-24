@@ -19,6 +19,7 @@ pub struct SecretKey {
 
 /// Runtime configuration, built entirely from command-line arguments.
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "one for each on/off option")]
 pub struct Config {
     // ── TLS certificate paths ─────────────────────────────────────────────────
     pub cert_path: Option<String>,

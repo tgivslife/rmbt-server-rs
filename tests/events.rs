@@ -54,7 +54,7 @@ fn close_body(stats: &ConnStats) -> String {
             Duration::from_micros(18_482),
             stats,
             "quit",
-        )
+        );
     })
     .body
 }
@@ -118,7 +118,7 @@ fn the_envelope_follows_rfc_5424() {
     assert_eq!(e.procid, std::process::id().to_string());
     assert_eq!(e.msgid, "connect");
     assert_eq!(e.structured_data, "-");
-    assert!(!e.hostname.is_empty());
+    assert_ne!(e.hostname, "");
     // e.g. 2026-06-21T12:34:56.789Z
     let shape: String = e
         .timestamp

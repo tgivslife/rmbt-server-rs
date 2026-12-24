@@ -36,6 +36,7 @@ pub fn matches(target: &str) -> bool {
 ///
 /// `head` is the already-read request header block; `hsts` the HSTS header
 /// line to add (empty when disabled).  Returns a short summary for logging.
+#[expect(clippy::too_many_lines, reason = "to be split with the HTTP code")]
 pub fn handle(
     client: &mut Transport,
     head: &str,
@@ -107,7 +108,7 @@ pub fn handle(
             )
         }
         "POST" => {
-            let mut buf = Vec::with_capacity(content_length as usize);
+            let mut buf = Vec::new();
             Read::take(&mut *client, content_length).read_to_end(&mut buf)?;
             if (buf.len() as u64) < content_length {
                 return Err(io::Error::new(
@@ -119,13 +120,7 @@ pub fn handle(
                 .peer_addr()
                 .ok_or_else(|| io::Error::other("peer address unavailable"))?
                 .ip();
-            if !is_json(content_type) {
-                (
-                    "415 Unsupported Media Type",
-                    "Accept: application/json\r\n".into(),
-                    error_body("Content-Type must be application/json"),
-                )
-            } else {
+            if is_json(content_type) {
                 match ip_response(&buf, public, keys, conn_id) {
                     Ok(answer) => {
                         note = Some(answer.note);
@@ -133,6 +128,12 @@ pub fn handle(
                     }
                     Err((status, msg)) => (status, String::new(), error_body(&msg)),
                 }
+            } else {
+                (
+                    "415 Unsupported Media Type",
+                    "Accept: application/json\r\n".into(),
+                    error_body("Content-Type must be application/json"),
+                )
             }
         }
         _ => (

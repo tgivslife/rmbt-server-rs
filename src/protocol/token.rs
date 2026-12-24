@@ -28,10 +28,10 @@ pub enum TokenResult {
     /// match the token's IP HMAC (or the source IP was unavailable).
     InvalidIp,
     /// HMAC matched but the token is not valid yet — the client connected more than
-    /// MAX_ACCEPT_EARLY seconds before the token's start time.
+    /// `MAX_ACCEPT_EARLY` seconds before the token's start time.
     TooEarly { reason: String },
     /// HMAC matched but the token has expired — the client connected more than
-    /// MAX_ACCEPT_LATE seconds after the token's start time.
+    /// `MAX_ACCEPT_LATE` seconds after the token's start time.
     TooLate { reason: String },
     /// Token string did not parse.
     ParseError,
@@ -68,8 +68,7 @@ pub fn validate_token(
         Some(v2_b64) => validate_v2(v2_b64, keys, conn_id, source_ip),
         None if v2_only => {
             error!(
-                "[conn {}] token rejected: no v2 part (#v2# marker) and server is in v2-only mode",
-                conn_id
+                "[conn {conn_id}] token rejected: no v2 part (#v2# marker) and server is in v2-only mode"
             );
             TokenResult::V2Required
         }
@@ -119,36 +118,26 @@ fn match_v1<'t, 'k>(
     let (uuid, ts_str, hmac_b64) = (parts[0], parts[1], parts[2]);
 
     if uuid.len() != 36 || ts_str.is_empty() || ts_str.len() > 12 {
-        debug!(
-            "[conn {}] token parse error: malformed uuid or timestamp",
-            conn_id
-        );
+        debug!("[conn {conn_id}] token parse error: malformed uuid or timestamp");
         return Err(TokenResult::ParseError);
     }
 
-    let start_time: i64 = match ts_str.parse() {
-        Ok(v) => v,
-        Err(_) => {
-            debug!("[conn {}] token parse error: invalid timestamp", conn_id);
-            return Err(TokenResult::ParseError);
-        }
+    let Ok(start_time) = ts_str.parse::<i64>() else {
+        debug!("[conn {conn_id}] token parse error: invalid timestamp");
+        return Err(TokenResult::ParseError);
     };
 
     // The signed message is exactly "UUID_TIMESTAMP".
     let message = format!("{uuid}_{ts_str}");
 
-    match keys
+    if let Some(key) = keys
         .iter()
         .find(|k| hmac_sha1_b64(k.key.as_bytes(), message.as_bytes()) == hmac_b64)
     {
-        Some(key) => Ok((uuid, start_time, key)),
-        None => {
-            error!(
-                "[conn {}] token rejected: HMAC mismatch for uuid={}",
-                conn_id, uuid
-            );
-            Err(TokenResult::InvalidHmac)
-        }
+        Ok((uuid, start_time, key))
+    } else {
+        error!("[conn {conn_id}] token rejected: HMAC mismatch for uuid={uuid}");
+        Err(TokenResult::InvalidHmac)
     }
 }
 
@@ -171,7 +160,7 @@ fn validate_v2(
             return TokenResult::ParseError;
         }
         Err(_) => {
-            debug!("[conn {}] v2 token parse error: not valid base64", conn_id);
+            debug!("[conn {conn_id}] v2 token parse error: not valid base64");
             return TokenResult::ParseError;
         }
     };
@@ -185,15 +174,9 @@ fn validate_v2(
     );
 
     // v2 binds the source IP, so we must know where the connection came from.
-    let ip = match source_ip {
-        Some(ip) => ip,
-        None => {
-            error!(
-                "[conn {}] v2 token rejected: source IP unavailable",
-                conn_id
-            );
-            return TokenResult::InvalidIp;
-        }
+    let Some(ip) = source_ip else {
+        error!("[conn {conn_id}] v2 token rejected: source IP unavailable");
+        return TokenResult::InvalidIp;
     };
     let ip16 = mapped_ipv6(ip);
     debug!(
@@ -216,25 +199,16 @@ fn validate_v2(
         break;
     }
 
-    let label = match matched_label {
-        Some(l) => l,
-        None => {
-            if ip_mismatch {
-                error!(
-                    "[conn {}] v2 token rejected: source IP {} does not match token",
-                    conn_id, ip
-                );
-                return TokenResult::InvalidIp;
-            }
-            error!("[conn {}] v2 token rejected: HMAC mismatch", conn_id);
-            return TokenResult::InvalidHmac;
+    let Some(label) = matched_label else {
+        if ip_mismatch {
+            error!("[conn {conn_id}] v2 token rejected: source IP {ip} does not match token");
+            return TokenResult::InvalidIp;
         }
+        error!("[conn {conn_id}] v2 token rejected: HMAC mismatch");
+        return TokenResult::InvalidHmac;
     };
 
-    info!(
-        "[conn {}] v2 token HMAC+IP accepted by key '{}'",
-        conn_id, label
-    );
+    info!("[conn {conn_id}] v2 token HMAC+IP accepted by key '{label}'");
 
     // The 32-bit time field has a periodicity of 2^32 s; reconstruct the absolute
     // start time as the value nearest to "now".
@@ -359,15 +333,11 @@ fn time_window(start_time: i64, conn_id: usize, label: String) -> TokenResult {
         Ok(s) => s,
         Err(rejected) => return rejected,
     };
-    let sleep_secs = if seconds_early > 0 {
-        debug!(
-            "[conn {}] client is {seconds_early}s early; will sleep",
-            conn_id
-        );
-        seconds_early as u64
-    } else {
-        0
-    };
+    // Negative when the client is late: then there is nothing to wait for.
+    let sleep_secs = u64::try_from(seconds_early).unwrap_or(0);
+    if sleep_secs > 0 {
+        debug!("[conn {conn_id}] client is {sleep_secs}s early; will sleep");
+    }
     TokenResult::Accepted { sleep_secs, label }
 }
 
@@ -382,13 +352,13 @@ fn window_check(start_time: i64, conn_id: usize) -> Result<i64, TokenResult> {
         let reason = format!(
             "token not valid yet: client is {seconds_early}s early (max {MAX_ACCEPT_EARLY})"
         );
-        error!("[conn {}] token rejected: {}", conn_id, reason);
+        error!("[conn {conn_id}] token rejected: {reason}");
         return Err(TokenResult::TooEarly { reason });
     }
     if seconds_late > MAX_ACCEPT_LATE {
         let reason =
             format!("token expired: client is {seconds_late}s late (max {MAX_ACCEPT_LATE})");
-        error!("[conn {}] token rejected: {}", conn_id, reason);
+        error!("[conn {conn_id}] token rejected: {reason}");
         return Err(TokenResult::TooLate { reason });
     }
     Ok(seconds_early)
@@ -398,14 +368,15 @@ fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock before epoch")
-        .as_secs() as i64
+        .as_secs()
+        .cast_signed()
 }
 
 /// Map the 32-bit token time back to an absolute Unix time near `now`, handling
 /// the 2^32-second wrap.
 fn reconstruct_time(time_u32: u32, now: i64) -> i64 {
     const PERIOD: i64 = 1i64 << 32;
-    let mut t = (now & !0xFFFF_FFFFi64) | (time_u32 as i64);
+    let mut t = (now & !0xFFFF_FFFFi64) | i64::from(time_u32);
     if t - now > PERIOD / 2 {
         t -= PERIOD;
     } else if now - t > PERIOD / 2 {

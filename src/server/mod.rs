@@ -52,10 +52,14 @@ pub struct Server {
 
 impl Server {
     /// Bind listeners, load secret keys, and start worker threads.
+    ///
+    /// # Panics
+    ///
+    /// If the system cannot start a worker thread.
     pub fn new(
         config: Config,
-        tcp_addrs: Vec<SocketAddr>,
-        tls_addrs: Vec<SocketAddr>,
+        tcp_addrs: &[SocketAddr],
+        tls_addrs: &[SocketAddr],
         sink: Option<Arc<EventSink>>,
     ) -> anyhow::Result<(Self, Vec<TcpListener>, Vec<TcpListener>)> {
         // ── Load secret keys ──────────────────────────────────────────────────
@@ -82,9 +86,7 @@ impl Server {
         );
 
         // ── Build TLS config ──────────────────────────────────────────────────
-        let tls_cfg = if config.cert_path.is_some() && config.key_path.is_some() {
-            let cert = config.cert_path.as_deref().unwrap();
-            let key = config.key_path.as_deref().unwrap();
+        let tls_cfg = if let (Some(cert), Some(key)) = (&config.cert_path, &config.key_path) {
             match build_tls_config(cert, key, config.tls13_only) {
                 Ok(c) => {
                     let versions = if config.tls13_only {
@@ -107,7 +109,7 @@ impl Server {
 
         // ── Bind TCP listeners ────────────────────────────────────────────────
         let mut tcp_listeners = Vec::new();
-        for addr in &tcp_addrs {
+        for addr in tcp_addrs {
             match bind_listener(*addr) {
                 Ok(l) => {
                     info!("TCP listening on {addr}");
@@ -122,7 +124,7 @@ impl Server {
 
         let mut tls_listeners = Vec::new();
         if tls_cfg.is_some() {
-            for addr in &tls_addrs {
+            for addr in tls_addrs {
                 match bind_listener(*addr) {
                     Ok(l) => {
                         info!("TLS listening on {addr}");
@@ -161,7 +163,7 @@ impl Server {
             thread::Builder::new()
                 .name(format!("rmbt-worker-{id}"))
                 .stack_size(2 * 1024 * 1024)
-                .spawn(move || worker_loop(id, rx, ctx2, shutdown2))
+                .spawn(move || worker_loop(id, &rx, &ctx2, &shutdown2))
                 .expect("failed to spawn worker thread");
         }
 
@@ -231,7 +233,7 @@ impl Server {
                 break;
             }
 
-            for event in events.iter() {
+            for event in &events {
                 let (listener, is_tls) = &mio_listeners[event.token().0];
 
                 // Drain all pending connections on this listener before sleeping again.
@@ -262,7 +264,7 @@ impl Server {
                                 is_tls: *is_tls,
                             };
                             if sender.try_send(job).is_err() {
-                                debug!("all workers busy — dropping connection from {}", addr);
+                                debug!("all workers busy — dropping connection from {addr}");
                             }
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -290,7 +292,7 @@ impl Server {
 
 // ─── Worker thread ────────────────────────────────────────────────────────────
 
-fn worker_loop(id: usize, rx: mpsc::Receiver<Job>, ctx: WorkerCtx, shutdown: Arc<AtomicBool>) {
+fn worker_loop(id: usize, rx: &mpsc::Receiver<Job>, ctx: &WorkerCtx, shutdown: &AtomicBool) {
     debug!("worker {id} started");
     // Connection counter — incrementing per worker, used for log correlation.
     let mut conn_seq: usize = 0;
@@ -315,7 +317,7 @@ fn worker_loop(id: usize, rx: mpsc::Receiver<Job>, ctx: WorkerCtx, shutdown: Arc
             } => {
                 conn_seq += 1;
                 let conn_id = id * 100_000 + conn_seq;
-                handle_connection(conn_id, stream, addr, is_tls, &ctx);
+                handle_connection(conn_id, stream, addr, is_tls, ctx);
             }
         }
     }
@@ -323,6 +325,7 @@ fn worker_loop(id: usize, rx: mpsc::Receiver<Job>, ctx: WorkerCtx, shutdown: Arc
     debug!("worker {id} stopped");
 }
 
+#[expect(clippy::too_many_lines, reason = "to be split with the server module")]
 fn handle_connection(
     conn_id: usize,
     tcp: TcpStream,
@@ -337,7 +340,7 @@ fn handle_connection(
     } else {
         anonymise_addr(&addr)
     };
-    info!("[conn {}] connection from {}", conn_id, client);
+    info!("[conn {conn_id}] connection from {client}");
 
     let sink = ctx.sink.as_deref();
     if let Some(s) = sink {
@@ -359,24 +362,23 @@ fn handle_connection(
             .set_read_timeout(timeout)
             .and(tcp.set_write_timeout(timeout))
         {
-            error!("[conn {}] failed to set socket timeout: {e}", conn_id);
+            error!("[conn {conn_id}] failed to set socket timeout: {e}");
             break 'session "timeout_setup_failed";
         }
 
         // Build transport (plain or TLS).
         let transport = if is_tls {
-            match ctx.tls_cfg.as_ref() {
-                Some(tls_cfg) => match Transport::tls(tcp, tls_cfg.clone()) {
+            if let Some(tls_cfg) = ctx.tls_cfg.as_ref() {
+                match Transport::tls(tcp, tls_cfg.clone()) {
                     Ok(t) => t,
                     Err(e) => {
-                        error!("[conn {}] TLS handshake failed: {e}", conn_id);
+                        error!("[conn {conn_id}] TLS handshake failed: {e}");
                         break 'session "tls_failed";
                     }
-                },
-                None => {
-                    error!("[conn {}] TLS connection on non-TLS worker", conn_id);
-                    break 'session "no_tls_worker";
                 }
+            } else {
+                error!("[conn {conn_id}] TLS connection on non-TLS worker");
+                break 'session "no_tls_worker";
             }
         } else {
             Transport::plain(tcp)
@@ -388,11 +390,11 @@ fn handle_connection(
         let mut stream = match detect_and_upgrade(transport, add_hsts, &ctx.keys, conn_id) {
             Ok(Upgrade::Rmbt(s)) => s,
             Ok(Upgrade::IpCheck(summary)) => {
-                info!("[conn {}] ip check {}", conn_id, summary);
+                info!("[conn {conn_id}] ip check {summary}");
                 break 'session "ip_check";
             }
             Ok(Upgrade::Version(summary)) => {
-                info!("[conn {}] version {}", conn_id, summary);
+                info!("[conn {conn_id}] version {summary}");
                 break 'session "version";
             }
             // A client that opens a socket (commonly a browser preconnect or a
@@ -400,11 +402,11 @@ fn handle_connection(
             // HTTP upgrade request is routine, not a protocol error — log it at
             // DEBUG. Genuine protocol violations stay at INFO.
             Err(e) if is_client_disconnect(&e) => {
-                debug!("[conn {}] client disconnected before upgrade: {e}", conn_id);
+                debug!("[conn {conn_id}] client disconnected before upgrade: {e}");
                 break 'session "upgrade_disconnect";
             }
             Err(e) => {
-                info!("[conn {}] upgrade failed: {e}", conn_id);
+                info!("[conn {conn_id}] upgrade failed: {e}");
                 break 'session "upgrade_failed";
             }
         };
@@ -415,7 +417,7 @@ fn handle_connection(
         let g = match run_greeting(&mut stream, conn_id, &ctx.config, &ctx.keys, sink, &client) {
             Ok(g) => g,
             Err(e) => {
-                info!("[conn {}] greeting failed: {e}", conn_id);
+                info!("[conn {conn_id}] greeting failed: {e}");
                 break 'session "auth_failed";
             }
         };
@@ -436,7 +438,7 @@ fn handle_connection(
                 | io::ErrorKind::UnexpectedEof
                 | io::ErrorKind::BrokenPipe => "disconnect",
                 _ => {
-                    debug!("[conn {}] command loop ended: {e}", conn_id);
+                    debug!("[conn {conn_id}] command loop ended: {e}");
                     "error"
                 }
             },
@@ -465,9 +467,9 @@ fn handle_connection(
         // Keep the closing line at the same level as the reason it reports: a
         // pre-upgrade disconnect is DEBUG, everything else stays INFO.
         None if end_reason == "upgrade_disconnect" => {
-            debug!("[conn {}] closing connection ({})", conn_id, end_reason)
+            debug!("[conn {conn_id}] closing connection ({end_reason})");
         }
-        None => info!("[conn {}] closing connection ({})", conn_id, end_reason),
+        None => info!("[conn {conn_id}] closing connection ({end_reason})"),
     }
 }
 

@@ -38,7 +38,7 @@ pub const MAX_SECONDS: u32 = 30;
 /// Maximum length of a single protocol text line (bytes).
 pub const MAX_LINE_LENGTH: usize = 1024;
 
-/// Per-socket I/O inactivity timeout (seconds) — applied as SO_RCVTIMEO/SO_SNDTIMEO.
+/// Per-socket I/O inactivity timeout (seconds) — applied as `SO_RCVTIMEO`/`SO_SNDTIMEO`.
 ///
 /// This is a per-read/write inactivity bound, not a total-session deadline. It could
 /// be lowered (e.g. to 10s) to tighten the slow-client / slowloris worker-hold window;
@@ -48,7 +48,7 @@ pub const MAX_LINE_LENGTH: usize = 1024;
 pub const SOCKET_TIMEOUT_SECS: u64 = 30;
 
 /// Token time window: how many seconds early a client may connect.
-/// The server will sleep until the token's start_time is reached.
+/// The server will sleep until the token's `start_time` is reached.
 pub const MAX_ACCEPT_EARLY: i64 = 20;
 
 /// Token time window: how many seconds late a client may still connect.
@@ -64,7 +64,7 @@ pub const MAX_ACCEPT_LATE: i64 = 90;
 //   0x00 → non-terminal chunk (more data follows)
 //   0xFF → terminal chunk     (end of this transfer)
 
-/// A MAX_CHUNK_SIZE buffer of pseudo-random bytes used for all downloads.
+/// A `MAX_CHUNK_SIZE` buffer of pseudo-random bytes used for all downloads.
 /// The last byte is always overwritten per-chunk to 0x00 or 0xFF.
 pub static RANDOM_CHUNK: LazyLock<Vec<u8>> = LazyLock::new(|| {
     let mut buf = vec![0u8; MAX_CHUNK_SIZE as usize];

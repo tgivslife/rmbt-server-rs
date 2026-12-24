@@ -24,7 +24,7 @@
 //!   ping, and how the connection ended.
 
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
 const APP_NAME: &str = "rmbt-server";
@@ -104,12 +104,12 @@ impl EventSink {
     /// Connects a UDP socket to `target` so events can be sent with `send`.
     /// The local socket family matches the target (IPv4 or IPv6).
     pub fn new(target: SocketAddr) -> io::Result<Self> {
-        let bind: SocketAddr = if target.is_ipv4() {
-            "0.0.0.0:0".parse().unwrap()
+        let local: IpAddr = if target.is_ipv4() {
+            Ipv4Addr::UNSPECIFIED.into()
         } else {
-            "[::]:0".parse().unwrap()
+            Ipv6Addr::UNSPECIFIED.into()
         };
-        let socket = UdpSocket::bind(bind)?;
+        let socket = UdpSocket::bind((local, 0))?;
         socket.connect(target)?;
         Ok(Self {
             socket,
@@ -126,10 +126,9 @@ impl EventSink {
             Json::new()
                 .str("event", "startup")
                 .str("version", env!("RMBT_SERVER_VERSION"))
-                .int("workers", workers as i64)
-                .int("tcp_listeners", tcp_listeners as i64)
-                .int("tls_listeners", tls_listeners as i64)
-                .done(),
+                .int("workers", workers as u64)
+                .int("tcp_listeners", tcp_listeners as u64)
+                .int("tls_listeners", tls_listeners as u64),
         );
     }
 
@@ -140,10 +139,9 @@ impl EventSink {
             "connect",
             Json::new()
                 .str("event", "connect")
-                .int("conn", conn_id as i64)
+                .int("conn", conn_id as u64)
                 .str("client", client)
-                .bool("tls", tls)
-                .done(),
+                .bool("tls", tls),
         );
     }
 
@@ -167,7 +165,7 @@ impl EventSink {
         };
         let mut j = Json::new()
             .str("event", "auth")
-            .int("conn", conn_id as i64)
+            .int("conn", conn_id as u64)
             .str("client", client)
             .str("uuid", uuid)
             .str("token", token_type)
@@ -178,7 +176,7 @@ impl EventSink {
         if let Some(r) = reason {
             j = j.str("reason", r);
         }
-        self.emit(sev, "auth", j.done());
+        self.emit(sev, "auth", j);
     }
 
     /// End-of-connection outcome. `end` describes how it terminated
@@ -197,34 +195,34 @@ impl EventSink {
     ) {
         let mut j = Json::new()
             .str("event", "close")
-            .int("conn", conn_id as i64)
+            .int("conn", conn_id as u64)
             .str("uuid", uuid)
             .str("token", token_type)
             .str("secret", secret)
             .bool("tls", tls)
             .str("end", end)
             .float("duration_ms", duration.as_secs_f64() * 1000.0)
-            .int("commands", stats.commands as i64);
+            .int("commands", u64::from(stats.commands));
 
         if stats.download_bytes > 0 {
             j = j
-                .int("dl_bytes", stats.download_bytes as i64)
+                .int("dl_bytes", stats.download_bytes)
                 .float("dl_ms", ns_to_ms(stats.download_ns))
                 .float("dl_mbps", mbps(stats.download_bytes, stats.download_ns));
         }
         if stats.upload_bytes > 0 {
             j = j
-                .int("ul_bytes", stats.upload_bytes as i64)
+                .int("ul_bytes", stats.upload_bytes)
                 .float("ul_ms", ns_to_ms(stats.upload_ns))
                 .float("ul_mbps", mbps(stats.upload_bytes, stats.upload_ns));
         }
         if stats.ping_count > 0 {
             j = j
-                .int("ping_count", stats.ping_count as i64)
+                .int("ping_count", u64::from(stats.ping_count))
                 .float("ping_min_ms", ns_to_ms(stats.ping_min_ns))
                 .float("ping_max_ms", ns_to_ms(stats.ping_max_ns));
         }
-        self.emit(SEV_INFO, "close", j.done());
+        self.emit(SEV_INFO, "close", j);
     }
 
     /// An operational error (rare). `context` is a short location tag.
@@ -235,14 +233,14 @@ impl EventSink {
             Json::new()
                 .str("event", "error")
                 .str("context", context)
-                .str("message", message)
-                .done(),
+                .str("message", message),
         );
     }
 
     /// Builds the RFC 5424 frame and sends it. Fire-and-forget: errors are ignored.
-    fn emit(&self, severity: u8, msgid: &str, body: String) {
-        let pri = FACILITY * 8 + severity as u32;
+    fn emit(&self, severity: u8, msgid: &str, body: Json) {
+        let body = body.done();
+        let pri = FACILITY * 8 + u32::from(severity);
         let ts = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3fZ");
         let frame = format!(
             "<{pri}>1 {ts} {} {APP_NAME} {} {msgid} - {body}",
@@ -261,11 +259,13 @@ fn hostname() -> String {
         .unwrap_or_else(|| "-".to_string())
 }
 
+#[expect(clippy::cast_precision_loss, reason = "logged with 3 decimals")]
 fn ns_to_ms(ns: u128) -> f64 {
     ns as f64 / 1_000_000.0
 }
 
 /// Throughput in megabits per second from a byte count and a nanosecond duration.
+#[expect(clippy::cast_precision_loss, reason = "logged with 3 decimals")]
 fn mbps(bytes: u64, ns: u128) -> f64 {
     if ns == 0 {
         return 0.0;
@@ -317,7 +317,7 @@ impl Json {
         self
     }
 
-    fn int(mut self, k: &str, v: i64) -> Self {
+    fn int(mut self, k: &str, v: u64) -> Self {
         self.sep();
         self.key(k);
         self.0.push_str(&v.to_string());

@@ -29,7 +29,7 @@ fn connect(
     let mut buf = [0u8; 4];
     let answered = c
         .write_all(b"ping")
-        .and_then(|_| c.read_exact(&mut buf))
+        .and_then(|()| c.read_exact(&mut buf))
         .is_ok();
     assert_eq!(echo.join().unwrap().is_ok(), answered);
     answered.then(|| {

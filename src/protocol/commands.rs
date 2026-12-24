@@ -32,7 +32,7 @@ pub fn run_commands(
         let line = stream.read_line()?;
         let line = line.trim();
 
-        debug!("[conn {}] command: {:?}", conn_id, line);
+        debug!("[conn {conn_id}] command: {line:?}");
 
         // Split into at most 3 fields: command, arg1, arg2
         let mut parts = line.splitn(3, ' ');
@@ -95,11 +95,11 @@ pub fn run_commands(
             }
             "QUIT" => {
                 stream.write_line("BYE\n")?;
-                info!("[conn {}] QUIT received; uuid={}", conn_id, uuid);
+                info!("[conn {conn_id}] QUIT received; uuid={uuid}");
                 return Ok(());
             }
             other => {
-                error!("[conn {}] unknown command: {:?}", conn_id, other);
+                error!("[conn {conn_id}] unknown command: {other:?}");
                 stream.write_line("ERR\n")?;
             }
         }
@@ -140,7 +140,7 @@ fn handle_gettime(
         }
     };
 
-    let max_ns = seconds as u128 * 1_000_000_000;
+    let max_ns = u128::from(seconds) * 1_000_000_000;
     let start = Instant::now();
 
     // Pre-allocate once from the shared random buffer; mutate the terminal
@@ -151,7 +151,7 @@ fn handle_gettime(
     loop {
         let elapsed_ns = start.elapsed().as_nanos();
         let terminal = elapsed_ns >= max_ns;
-        *buf.last_mut().unwrap() = if terminal { 0xFF } else { 0x00 };
+        buf[*chunk_size - 1] = if terminal { 0xFF } else { 0x00 };
         stream.write_all(&buf)?;
         bytes_sent += *chunk_size as u64;
         if terminal {
@@ -211,11 +211,11 @@ fn handle_getchunks(
 
     for i in 1..=count {
         let terminal = i == count;
-        *buf.last_mut().unwrap() = if terminal { 0xFF } else { 0x00 };
+        buf[*chunk_size - 1] = if terminal { 0xFF } else { 0x00 };
         stream.write_all(&buf)?;
     }
     stats.add_download(
-        count as u64 * *chunk_size as u64,
+        u64::from(count) * *chunk_size as u64,
         start.elapsed().as_nanos(),
     );
 
@@ -261,7 +261,7 @@ fn handle_put(
     let start = Instant::now();
     let mut total_bytes = 0u64;
     let mut buf = vec![0u8; *chunk_size];
-    let mut last_report_ns = i128::MIN; // -1 equivalent (never reported yet)
+    let mut last_report_ns: Option<u128> = None;
 
     loop {
         stream.read_exact(&mut buf)?;
@@ -269,9 +269,9 @@ fn handle_put(
         let last_byte = buf[*chunk_size - 1];
 
         if send_intermediate {
-            let elapsed_ns = start.elapsed().as_nanos() as i128;
-            if last_report_ns < 0 || (elapsed_ns - last_report_ns) >= 1_000_000 {
-                last_report_ns = elapsed_ns;
+            let elapsed_ns = start.elapsed().as_nanos();
+            if last_report_ns.is_none_or(|last| elapsed_ns - last >= 1_000_000) {
+                last_report_ns = Some(elapsed_ns);
                 let line = format!("TIME {elapsed_ns} BYTES {total_bytes}\n");
                 stream.write_line(&line)?;
             }

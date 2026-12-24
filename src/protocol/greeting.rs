@@ -70,7 +70,7 @@ pub fn run_greeting(
             "client sent QUIT before TOKEN",
         ));
     } else {
-        error!("[conn {}] expected TOKEN, got: {:?}", conn_id, line);
+        error!("[conn {conn_id}] expected TOKEN, got: {line:?}");
         stream.write_line("ERR\n")?;
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -94,10 +94,7 @@ pub fn run_greeting(
         let source_ip = stream.peer_addr().map(|sa| sa.ip());
         match validate_token(token_value, keys, conn_id, source_ip, config.v2_only) {
             TokenResult::Accepted { sleep_secs, label } => {
-                info!(
-                    "[conn {}] valid token; uuid={} key='{}'",
-                    conn_id, uuid, label
-                );
+                info!("[conn {conn_id}] valid token; uuid={uuid} key='{label}'");
                 if let Some(s) = sink {
                     s.auth(
                         conn_id,
@@ -136,7 +133,7 @@ pub fn run_greeting(
             }
         }
     } else {
-        info!("[conn {}] token NOT CHECKED; uuid={}", conn_id, uuid);
+        info!("[conn {conn_id}] token NOT CHECKED; uuid={uuid}");
         if let Some(s) = sink {
             s.auth(
                 conn_id,

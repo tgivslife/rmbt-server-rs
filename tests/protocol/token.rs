@@ -343,7 +343,7 @@ fn an_early_client_is_told_how_long_to_wait() {
         let tok = make_v1(SEED, UUID, now_secs() + start_in);
         match validate_token(&tok, &keys(SEED), 0, None, false) {
             TokenResult::Accepted { sleep_secs, .. } => {
-                assert!(expected.contains(&sleep_secs), "{start_in}: {sleep_secs}")
+                assert!(expected.contains(&sleep_secs), "{start_in}: {sleep_secs}");
             }
             other => panic!("{start_in}: {other:?}"),
         }
