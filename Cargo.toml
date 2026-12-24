@@ -52,9 +52,8 @@ env_logger = "0.11"
 # Timestamps in log output.
 jiff = "1"
 
-# Pre-allocated random chunk buffers (download test data).
-lazy_static = "1"
-fastrand    = "2"
+# Random bytes for the download test data.
+fastrand = "2"
 
 # Ergonomic error propagation.
 anyhow = "1"

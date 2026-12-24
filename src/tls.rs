@@ -1,8 +1,12 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use rustls::ServerConfig;
+use std::sync::Arc;
+
+use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::version::TLS13;
+use rustls::{DEFAULT_VERSIONS, ServerConfig};
 
 /// Load a TLS `ServerConfig` from PEM certificate and key files.
 ///
@@ -30,15 +34,16 @@ pub fn build_tls_config(
     let private_key = PrivateKeyDer::from_pem_file(key_path)
         .map_err(|e| anyhow::anyhow!("no usable private key in '{}': {}", key_path, e))?;
 
-    // Restrict the offered protocol versions when requested. Both builders yield
-    // the same `ConfigBuilder` type, so the rest of the chain is shared.
-    let builder = if tls13_only {
-        ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    // Restrict the offered protocol versions when requested.
+    let versions = if tls13_only {
+        &[&TLS13][..]
     } else {
-        ServerConfig::builder()
+        DEFAULT_VERSIONS
     };
 
-    let config = builder
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_protocol_versions(versions)
+        .map_err(|e| anyhow::anyhow!("TLS config error: {e}"))?
         .with_no_client_auth()
         .with_single_cert(cert_chain, private_key)
         .map_err(|e| anyhow::anyhow!("TLS config error: {e}"))?;

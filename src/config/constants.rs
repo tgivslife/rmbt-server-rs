@@ -2,6 +2,8 @@
 
 // Protocol constants matching the RMBT specification and the C reference (config.h).
 
+use std::sync::LazyLock;
+
 /// Version string sent to clients in the greeting line.
 ///
 /// The version is resolved at build time (see `build.rs`): "0.0.0-dev" for
@@ -62,14 +64,10 @@ pub const MAX_ACCEPT_LATE: i64 = 90;
 //   0x00 → non-terminal chunk (more data follows)
 //   0xFF → terminal chunk     (end of this transfer)
 
-use lazy_static::lazy_static;
-
-lazy_static! {
-    /// A MAX_CHUNK_SIZE buffer of pseudo-random bytes used for all downloads.
-    /// The last byte is always overwritten per-chunk to 0x00 or 0xFF.
-    pub static ref RANDOM_CHUNK: Vec<u8> = {
-        let mut buf = vec![0u8; MAX_CHUNK_SIZE as usize];
-        fastrand::fill(&mut buf);
-        buf
-    };
-}
+/// A MAX_CHUNK_SIZE buffer of pseudo-random bytes used for all downloads.
+/// The last byte is always overwritten per-chunk to 0x00 or 0xFF.
+pub static RANDOM_CHUNK: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let mut buf = vec![0u8; MAX_CHUNK_SIZE as usize];
+    fastrand::fill(&mut buf);
+    buf
+});

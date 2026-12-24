@@ -11,6 +11,7 @@ use std::time::Duration;
 use rmbt_server::config::SecretKey;
 use rmbt_server::events::EventSink;
 use rmbt_server::stream::{Stream, Transport, Upgrade, detect_and_upgrade};
+use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::CertificateDer;
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, StreamOwned, SupportedProtocolVersion,
@@ -162,7 +163,9 @@ impl TestCert {
     ) -> StreamOwned<ClientConnection, TcpStream> {
         let mut roots = RootCertStore::empty();
         roots.add(self.der.clone()).unwrap();
-        let config = ClientConfig::builder_with_protocol_versions(versions)
+        let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_protocol_versions(versions)
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let conn =
