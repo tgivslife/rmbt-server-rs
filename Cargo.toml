@@ -21,6 +21,13 @@ name = "main"
 path = "tests/main.rs"
 
 [dependencies]
+# Async runtime — used only for Ctrl+C signal handling.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+
+# Event-driven I/O — used for the accept loop so it sleeps until a connection
+# arrives instead of busy-polling with a sleep interval.
+mio = { version = "1", features = ["net", "os-poll"] }
+
 # Pure-Rust TLS (no OpenSSL dependency).
 rustls        = "0.23"
 

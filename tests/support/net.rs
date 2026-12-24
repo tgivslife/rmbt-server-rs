@@ -1,7 +1,7 @@
 //! Local connections and a throwaway certificate for the tests.
 
 use std::io::{self, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -23,11 +23,22 @@ pub fn tcp_pair() -> (TcpStream, TcpStream) {
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (server, _) = listener.accept().unwrap();
     for s in [&client, &server] {
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-        s.set_nodelay(true).unwrap();
+        set_options(s);
     }
     (client, server)
+}
+
+/// A connection to `addr`, with the same timeouts.
+pub fn connect(addr: SocketAddr) -> TcpStream {
+    let client = TcpStream::connect(addr).unwrap();
+    set_options(&client);
+    client
+}
+
+fn set_options(s: &TcpStream) {
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.set_nodelay(true).unwrap();
 }
 
 /// A raw stream on the server's side, and the client's socket.
@@ -51,6 +62,10 @@ impl Collector {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         (EventSink::new(socket.local_addr().unwrap()).unwrap(), Self(socket))
+    }
+
+    pub fn addr(&self) -> String {
+        self.0.local_addr().unwrap().to_string()
     }
 
     /// The next datagram.

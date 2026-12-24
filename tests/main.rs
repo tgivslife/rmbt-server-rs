@@ -3,9 +3,11 @@
 // does not run.
 
 mod config;
+mod end_to_end;
 mod events;
 mod ip_check;
 mod protocol;
+mod server;
 mod stream;
 mod support;
 mod tls;

@@ -8,9 +8,9 @@ use tungstenite::{Message, WebSocket};
 
 use crate::support::net::{raw, websocket};
 
-pub enum Client {
-    Raw(BufReader<TcpStream>),
-    WebSocket(Box<WebSocket<TcpStream>>),
+pub enum Client<S = TcpStream> {
+    Raw(BufReader<S>),
+    WebSocket(Box<WebSocket<S>>),
 }
 
 /// A client and the server's stream it is connected to, after the HTTP upgrade.
@@ -24,7 +24,25 @@ pub fn session(over_websocket: bool) -> (Client, Stream) {
     }
 }
 
-impl Client {
+impl<S: Read + Write> Client<S> {
+    /// Upgrade a new connection with an HTTP request, as a real client does.
+    pub fn connect(mut stream: S, over_websocket: bool) -> Self {
+        if over_websocket {
+            let (socket, _) = tungstenite::client("ws://localhost/rmbt", stream).unwrap_or_else(|e| panic!("{e}"));
+            return Client::WebSocket(Box::new(socket));
+        }
+        stream.write_all(b"GET /rmbt HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\n").unwrap();
+        let mut client = Client::Raw(BufReader::new(stream));
+        assert_eq!(client.line(), "HTTP/1.1 101 Switching Protocols\r\n");
+        loop {
+            match client.line().as_str() {
+                "\r\n" => return client,
+                "" => panic!("the answer to the upgrade is incomplete"),
+                _ => {}
+            }
+        }
+    }
+
     /// Send a line; the newline is added.
     pub fn send(&mut self, line: &str) {
         let line = format!("{line}\n");

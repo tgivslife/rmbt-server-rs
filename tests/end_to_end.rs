@@ -1,0 +1,238 @@
+//! The real program, started with command-line options and used over the network.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener};
+use std::time::Duration;
+
+use rmbt_server::config::constants::GREETING;
+use rmbt_server::version;
+use rustls::version::{TLS12, TLS13};
+use serde_json::Value;
+
+use crate::support::client::Client;
+use crate::support::net::{connect, Collector, TempFile};
+use crate::support::program::{run, Program};
+use crate::support::{make_test_token, now_secs};
+
+const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
+const ACCEPT: &str = "ACCEPT GETCHUNKS GETTIME PUT PUTNORESULT PING QUIT\n";
+const UPGRADE: &str = "GET /rmbt HTTP/1.1\r\nUpgrade: RMBT\r\n\r\n";
+
+fn token() -> String {
+    make_test_token("new-secret", UUID, now_secs(), "127.0.0.1".parse().unwrap())
+}
+
+/// A short measurement: one ping, 8 KiB down and 8 KiB up.
+fn measure<S: Read + Write>(c: &mut Client<S>, token: &str) {
+    let expect_time = |line: String| assert!(line.starts_with("TIME "), "{line}");
+    assert_eq!(c.line(), GREETING);
+    assert_eq!(c.line(), "ACCEPT TOKEN QUIT\n");
+    c.send(&format!("TOKEN {token}"));
+    assert_eq!(c.line(), "OK\n");
+    assert_eq!(c.line(), "CHUNKSIZE 4096 4096 4194304\n");
+
+    assert_eq!(c.line(), ACCEPT);
+    c.send("PING");
+    assert_eq!(c.line(), "PONG\n");
+    c.send("OK");
+    expect_time(c.line());
+
+    assert_eq!(c.line(), ACCEPT);
+    c.send("GETCHUNKS 2");
+    assert_eq!(c.chunk(4096)[4095], 0x00);
+    assert_eq!(c.chunk(4096)[4095], 0xFF);
+    c.send("OK");
+    expect_time(c.line());
+
+    assert_eq!(c.line(), ACCEPT);
+    c.send("PUTNORESULT");
+    assert_eq!(c.line(), "OK\n");
+    c.send_chunk(4096, 0x00);
+    c.send_chunk(4096, 0xFF);
+    expect_time(c.line());
+
+    assert_eq!(c.line(), ACCEPT);
+    c.send("QUIT");
+    assert_eq!(c.line(), "BYE\n");
+}
+
+/// Send `request` over a plain connection, then nothing more, and return the answer.
+fn request(addr: SocketAddr, request: &str) -> String {
+    let mut s = connect(addr);
+    s.write_all(request.as_bytes()).unwrap();
+    let _ = s.shutdown(Shutdown::Write);
+    let mut answer = Vec::new();
+    let _ = s.read_to_end(&mut answer);
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// The message ID and the JSON body of the next event.
+fn next_event(collector: &Collector) -> (String, Value) {
+    let frame = collector.next();
+    let fields: Vec<&str> = frame.splitn(8, ' ').collect();
+    (fields[5].to_string(), serde_json::from_str(fields[7]).unwrap())
+}
+
+// ── Measurements ────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_measurement_over_tcp_and_tls() {
+    let p = Program::start(&[]);
+    for over_websocket in [false, true] {
+        measure(&mut Client::connect(connect(p.tcp), over_websocket), &token());
+        for version in [&TLS12, &TLS13] {
+            measure(&mut Client::connect(p.cert.client(connect(p.tls), &[version]), over_websocket), &token());
+        }
+    }
+}
+
+#[test]
+fn several_clients_at_once() {
+    let p = Program::start(&[]);
+    // All four workers are in use before the first client goes on.
+    let mut clients: Vec<_> = (0..4).map(|_| Client::connect(connect(p.tcp), false)).collect();
+    for c in &mut clients {
+        measure(c, &token());
+    }
+}
+
+#[test]
+fn without_token_check_no_key_file_is_needed() {
+    let mut p = Program::start(&["--no-token-check", "-S", "no-such.key"]);
+    assert!(p.logged("no secret keys loaded"));
+    measure(&mut Client::connect(connect(p.tcp), false), "anything");
+}
+
+/// As in the original: connections go to the workers in turn, whether these are free or not.
+#[test]
+fn a_connection_waits_behind_a_busy_worker_while_another_is_free() {
+    let p = Program::start(&["-t", "2"]);
+    let get_version = "GET /version HTTP/1.1\r\n\r\n";
+    let mut first = Client::connect(connect(p.tcp), false);
+    assert_eq!(first.line(), GREETING);
+    assert!(request(p.tcp, get_version).starts_with("HTTP/1.1 200 ")); // the second worker is done
+
+    let mut third = connect(p.tcp);
+    third.write_all(get_version.as_bytes()).unwrap();
+    third.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let waiting = third.read(&mut [0u8; 1]).unwrap_err().kind();
+    assert!(matches!(waiting, ErrorKind::WouldBlock | ErrorKind::TimedOut), "{waiting:?}");
+
+    drop(first);
+    third.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answer = String::new();
+    third.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+}
+
+// ── HTTP ────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn hsts_is_sent_over_tls_only() {
+    let p = Program::start(&["--hsts"]);
+    let get_version = "GET /version HTTP/1.1\r\n\r\n";
+    let plain = request(p.tcp, get_version);
+    assert!(plain.ends_with(&version::body()) && !plain.contains("Strict-Transport-Security"), "{plain}");
+
+    let mut tls = p.cert.client(connect(p.tls), &[&TLS13]);
+    tls.write_all(get_version.as_bytes()).unwrap();
+    let mut answer = String::new();
+    tls.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with(&version::body()) && answer.contains("Strict-Transport-Security"), "{answer}");
+}
+
+// ── Events ──────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_measurement_is_reported_to_syslog() {
+    let (_, collector) = Collector::new();
+    let p = Program::start(&["--syslog", &collector.addr()]);
+    let (id, startup) = next_event(&collector);
+    assert_eq!(id, "lifecycle");
+    assert_eq!((&startup["workers"], &startup["tcp_listeners"], &startup["tls_listeners"]), (&4.into(), &1.into(), &1.into()));
+
+    measure(&mut Client::connect(connect(p.tcp), false), &token());
+    let (id, event) = next_event(&collector);
+    assert_eq!((id.as_str(), &event["client"], &event["tls"]), ("connect", &"127.0.0.*".into(), &false.into()));
+    let (id, event) = next_event(&collector);
+    assert_eq!((id.as_str(), &event["result"], &event["secret"]), ("auth", &"accepted".into(), &"new".into()));
+    let (id, event) = next_event(&collector);
+    assert_eq!((id.as_str(), &event["end"], &event["uuid"]), ("close", &"quit".into(), &UUID.into()));
+    assert_eq!((&event["commands"], &event["ping_count"]), (&3.into(), &1.into()));
+    assert_eq!((&event["dl_bytes"], &event["ul_bytes"]), (&8192.into(), &8192.into()));
+}
+
+#[test]
+fn close_events_tell_how_a_connection_ended() {
+    let (_, collector) = Collector::new();
+    let p = Program::start(&["--syslog", &collector.addr(), "--log-full-ip"]);
+    assert_eq!(next_event(&collector).0, "lifecycle");
+    for (addr, sent, end) in [
+        (p.tcp, "GET /version HTTP/1.1\r\n\r\n".to_string(), "version"),
+        (p.tcp, "OPTIONS /ip HTTP/1.1\r\n\r\n".to_string(), "ip_check"),
+        (p.tcp, "GET / HTTP/1.1\r\n\r\n".to_string(), "upgrade_failed"),
+        (p.tcp, String::new(), "upgrade_disconnect"),
+        (p.tcp, format!("{UPGRADE}TOKEN garbage\n"), "auth_failed"),
+        (p.tcp, format!("{UPGRADE}TOKEN {}\n", token()), "disconnect"),
+        // As in the original: a failed TLS handshake counts as a failed upgrade.
+        (p.tls, "GET / HTTP/1.1\r\n\r\n".to_string(), "upgrade_failed"),
+    ] {
+        request(addr, &sent);
+        let (id, event) = next_event(&collector);
+        assert_eq!((id.as_str(), &event["client"]), ("connect", &"127.0.0.1".into()));
+        let close = std::iter::repeat_with(|| next_event(&collector)).find(|(id, _)| id == "close").unwrap().1;
+        assert_eq!(close["end"], end, "{sent}");
+    }
+}
+
+// ── Startup and shutdown ────────────────────────────────────────────────────────
+
+#[test]
+fn startup_failures_end_with_code_1() {
+    let keys = TempFile::new("some-secret\n");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = listener.local_addr().unwrap().to_string();
+    for (args, message) in [
+        (vec!["-S", "no-such.key"], "failed to load secret keys: cannot open secret key file 'no-such.key'"),
+        (vec!["-S", keys.path()], "server error: no listeners bound"),
+        (vec!["-S", keys.path(), "-l", &taken], "TCP bind on "),
+    ] {
+        let logged = run(&[&args[..], &["-log", "error"]].concat());
+        assert_eq!(logged.status.code(), Some(1), "{args:?}");
+        let text = String::from_utf8_lossy(&logged.stderr);
+        assert!(text.contains(message), "{args:?}: {text}");
+
+        // As in the original: without -log nothing says why.
+        let silent = run(&args);
+        assert_eq!(silent.status.code(), Some(1), "{args:?}");
+        assert!(silent.stdout.is_empty() && silent.stderr.is_empty(), "{args:?}");
+    }
+}
+
+/// As in the original: the server goes on without TLS if there is a TCP address.
+#[test]
+fn a_bad_certificate_only_disables_tls() {
+    let bad = TempFile::new("not a certificate\n");
+    let mut p = Program::start(&["-c", bad.path()]);
+    assert!(p.logged("TLS config failed: no certificates found"));
+    assert!(p.logged("ready for connections (1 listener(s))"));
+    measure(&mut Client::connect(connect(p.tcp), false), &token());
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_the_server() {
+    let mut p = Program::start(&[]);
+    assert_eq!(p.signal("INT").code(), Some(0));
+    assert!(p.logged("shutdown signal received") && p.logged("server stopped"));
+}
+
+/// As in the original: only Ctrl+C is handled, SIGTERM ends the process at once.
+#[cfg(unix)]
+#[test]
+fn sigterm_is_not_handled() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut p = Program::start(&[]);
+    assert_eq!(p.signal("TERM").signal(), Some(15));
+    assert!(!p.logged("server stopped"));
+}

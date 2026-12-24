@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod net;
+pub mod program;
 
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
