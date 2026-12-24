@@ -2,6 +2,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use anyhow::Context;
+use log::LevelFilter;
+
 use crate::config::constants::DEFAULT_TLS_PORT;
 use crate::config::{Config, SecretKey};
 
@@ -58,80 +61,33 @@ pub struct Cli {
 
 /// Parse the command-line arguments into the final configuration.
 /// Returns `None` if the process should exit after printing (--help/--version).
-#[expect(clippy::too_many_lines, reason = "a flat list of the options")]
 pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
     // All settings start from the built-in defaults and are overridden by flags.
     let mut config = Config::default();
     let mut tcp_addrs: Vec<SocketAddr> = Vec::new();
     let mut tls_addrs: Vec<SocketAddr> = Vec::new();
 
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-l" => {
-                i += 1;
-                if i < args.len() {
-                    tcp_addrs.push(parse_addr(&args[i])?);
-                }
-            }
-            "-L" => {
-                i += 1;
-                if i < args.len() {
-                    tls_addrs.push(parse_addr(&args[i])?);
-                }
-            }
-            "-c" => {
-                i += 1;
-                if i < args.len() {
-                    config.cert_path = Some(args[i].clone());
-                }
-            }
-            "-k" => {
-                i += 1;
-                if i < args.len() {
-                    config.key_path = Some(args[i].clone());
-                }
-            }
-            "--tls13-only" => {
-                config.tls13_only = true;
-            }
-            "--hsts" => {
-                config.hsts = true;
-            }
-            "-S" => {
-                i += 1;
-                if i < args.len() {
-                    config.secret_key_path.clone_from(&args[i]);
-                }
-            }
-            "-t" => {
-                i += 1;
-                if i < args.len() {
-                    config.num_workers = args[i].parse()?;
-                }
-            }
-            "-log" => {
-                i += 1;
-                if i < args.len() {
-                    config.log_level = args[i].parse()?;
-                }
-            }
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .with_context(|| format!("{arg} needs a value after it"))
+        };
+        match arg.as_str() {
+            "-l" => tcp_addrs.push(parse_addr(value()?)?),
+            "-L" => tls_addrs.push(parse_addr(value()?)?),
+            "-c" => config.cert_path = Some(value()?.clone()),
+            "-k" => config.key_path = Some(value()?.clone()),
+            "--tls13-only" => config.tls13_only = true,
+            "--hsts" => config.hsts = true,
+            "-S" => config.secret_key_path.clone_from(value()?),
+            "-t" => config.num_workers = parse_workers(value()?)?,
+            "-log" => config.log_level = parse_log_level(value()?)?,
             "-s" => {} // legacy: "start as server" — no-op, always server mode
-            "--no-token-check" => {
-                config.check_token = false;
-            }
-            "--v2-only" => {
-                config.v2_only = true;
-            }
-            "--syslog" => {
-                i += 1;
-                if i < args.len() {
-                    config.syslog_target = Some(parse_syslog_target(&args[i])?);
-                }
-            }
-            "--log-full-ip" => {
-                config.log_full_ip = true;
-            }
+            "--no-token-check" => config.check_token = false,
+            "--v2-only" => config.v2_only = true,
+            "--syslog" => config.syslog_target = Some(parse_syslog_target(value()?)?),
+            "--log-full-ip" => config.log_full_ip = true,
             "--help" | "-h" => {
                 print_help();
                 return Ok(None);
@@ -146,7 +102,15 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
                 std::process::exit(1);
             }
         }
-        i += 1;
+    }
+
+    match (&config.cert_path, &config.key_path) {
+        (Some(_), None) => anyhow::bail!("-c also needs -k, the private key of the certificate"),
+        (None, Some(_)) => anyhow::bail!("-k also needs -c, the certificate"),
+        (None, None) if !tls_addrs.is_empty() => {
+            anyhow::bail!("-L also needs -c and -k, the certificate and its private key")
+        }
+        _ => {}
     }
 
     // TCP has no default — plain TCP must be explicitly requested with -l.
@@ -209,6 +173,19 @@ pub fn parse_syslog_target(s: &str) -> anyhow::Result<SocketAddr> {
     Err(anyhow::anyhow!(
         "invalid syslog target: '{s}' (expected IP or IP:port)"
     ))
+}
+
+fn parse_workers(s: &str) -> anyhow::Result<usize> {
+    s.parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .with_context(|| format!("invalid number of worker threads: '{s}' (expected 1 or more)"))
+}
+
+fn parse_log_level(s: &str) -> anyhow::Result<LevelFilter> {
+    s.parse().ok().with_context(|| {
+        format!("invalid log level: '{s}' (expected off, error, warn, info, debug or trace)")
+    })
 }
 
 fn print_help() {

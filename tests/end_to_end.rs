@@ -10,7 +10,7 @@ use rustls::version::{TLS12, TLS13};
 use serde_json::Value;
 
 use crate::support::client::Client;
-use crate::support::net::{Collector, TempFile, connect};
+use crate::support::net::{Collector, TempFile, TestCert, connect};
 use crate::support::program::{Program, run};
 use crate::support::{make_test_token, now_secs};
 
@@ -256,41 +256,55 @@ fn close_events_tell_how_a_connection_ended() {
 // ── Startup and shutdown ────────────────────────────────────────────────────────
 
 #[test]
-fn startup_failures_end_with_code_1() {
+fn a_server_that_cannot_start_says_why() {
     let keys = TempFile::new("some-secret\n");
+    let bad = TempFile::new("not a certificate\n");
+    let made = TestCert::new();
+    let (cert, key) = (made.cert.path(), made.key.path());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let taken = listener.local_addr().unwrap().to_string();
+    let taken = &listener.local_addr().unwrap().to_string();
+    // An address the system refuses to send to.
+    let syslog = if cfg!(windows) {
+        "0.0.0.0"
+    } else {
+        "255.255.255.255"
+    };
+    // With these alone the server starts.
+    let tcp = ["-S", keys.path(), "-l", "127.0.0.1:0"];
     for (args, message) in [
         (
             vec!["-S", "no-such.key"],
-            "failed to load secret keys: cannot open secret key file 'no-such.key'",
+            "failed to load secret keys: cannot open secret key file 'no-such.key': ",
         ),
-        (vec!["-S", keys.path()], "server error: no listeners bound"),
-        (vec!["-S", keys.path(), "-l", &taken], "TCP bind on "),
+        (vec!["-S", keys.path()], "nothing to listen on: "),
+        (vec!["-S", keys.path(), "-l", taken], "TCP bind on "),
+        (
+            vec!["-S", keys.path(), "-c", cert, "-k", key, "-L", taken],
+            "TLS bind on ",
+        ),
+        (
+            [&tcp[..], &["-c", bad.path(), "-k", key]].concat(),
+            "no certificates found in ",
+        ),
+        ([&tcp[..], &["-c", cert]].concat(), "-c also needs -k"),
+        ([&tcp[..], &["--syslog", syslog]].concat(), "syslog target "),
+        (
+            [&tcp[..], &["-t", "0"]].concat(),
+            "invalid number of worker threads: '0'",
+        ),
     ] {
-        let logged = run(&[&args[..], &["-log", "error"]].concat());
-        assert_eq!(logged.status.code(), Some(1), "{args:?}");
-        let text = String::from_utf8_lossy(&logged.stderr);
-        assert!(text.contains(message), "{args:?}: {text}");
+        let without_log = run(&args);
+        assert_eq!(without_log.status.code(), Some(1), "{args:?}");
+        let text = String::from_utf8_lossy(&without_log.stderr);
+        assert!(text.starts_with(&format!("error: {message}")), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(without_log.stdout.is_empty(), "{args:?}");
 
-        // As in the original: without -log nothing says why.
-        let silent = run(&args);
-        assert_eq!(silent.status.code(), Some(1), "{args:?}");
-        assert!(
-            silent.stdout.is_empty() && silent.stderr.is_empty(),
-            "{args:?}"
-        );
+        let with_log = run(&[&args[..], &["-log", "info"]].concat());
+        assert_eq!(with_log.status.code(), Some(1), "{args:?}");
+        let text = String::from_utf8_lossy(&with_log.stderr);
+        assert_eq!(text.matches(message).count(), 1, "{text}");
     }
-}
-
-/// As in the original: the server goes on without TLS if there is a TCP address.
-#[test]
-fn a_bad_certificate_only_disables_tls() {
-    let bad = TempFile::new("not a certificate\n");
-    let mut p = Program::start(&["-c", bad.path()]);
-    assert!(p.logged("TLS config failed: no certificates found"));
-    assert!(p.logged("ready for connections (1 listener(s))"));
-    measure(&mut Client::connect(connect(p.tcp), false), &token());
 }
 
 #[cfg(unix)]

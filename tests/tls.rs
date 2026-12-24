@@ -72,6 +72,12 @@ fn unusable_files_are_reported_with_their_path() {
 #[test]
 fn a_key_of_another_certificate_is_refused() {
     let (one, other) = (TestCert::new(), TestCert::new());
-    let e = error(one.cert.path(), other.key.path());
-    assert!(e.starts_with("TLS config error: "), "{e}");
+    let (cert, key) = (one.cert.path(), other.key.path());
+    let e = error(cert, key);
+    assert!(
+        e.starts_with(&format!(
+            "cannot use certificate '{cert}' with key '{key}': "
+        )),
+        "{e}"
+    );
 }

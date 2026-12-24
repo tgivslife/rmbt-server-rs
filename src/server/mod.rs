@@ -1,5 +1,6 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+use anyhow::Context;
 use log::{debug, error, info, warn};
 use mio::net::TcpListener as MioListener;
 use mio::{Events, Interest, Poll, Token};
@@ -52,10 +53,7 @@ pub struct Server {
 
 impl Server {
     /// Bind listeners, load secret keys, and start worker threads.
-    ///
-    /// # Panics
-    ///
-    /// If the system cannot start a worker thread.
+    /// Fails if any of it is not possible; nothing is reported here.
     pub fn new(
         config: Config,
         tcp_addrs: &[SocketAddr],
@@ -71,10 +69,7 @@ impl Server {
                 warn!("no secret keys loaded ({e}); /ip will refuse every token");
                 Vec::new()
             }
-            Err(e) => {
-                error!("failed to load secret keys: {e}");
-                return Err(e);
-            }
+            Err(e) => return Err(e.context("failed to load secret keys")),
         };
         if !config.check_token {
             info!("token checking disabled for the measurement (not for /ip)");
@@ -87,21 +82,14 @@ impl Server {
 
         // ── Build TLS config ──────────────────────────────────────────────────
         let tls_cfg = if let (Some(cert), Some(key)) = (&config.cert_path, &config.key_path) {
-            match build_tls_config(cert, key, config.tls13_only) {
-                Ok(c) => {
-                    let versions = if config.tls13_only {
-                        "TLS1.3 only"
-                    } else {
-                        "TLS1.2+1.3"
-                    };
-                    info!("TLS configured (cert={cert}, key={key}, {versions})");
-                    Some(Arc::new(c))
-                }
-                Err(e) => {
-                    error!("TLS config failed: {e} — TLS disabled");
-                    None
-                }
-            }
+            let tls_cfg = build_tls_config(cert, key, config.tls13_only)?;
+            let versions = if config.tls13_only {
+                "TLS1.3 only"
+            } else {
+                "TLS1.2+1.3"
+            };
+            info!("TLS configured (cert={cert}, key={key}, {versions})");
+            Some(Arc::new(tls_cfg))
         } else {
             info!("no cert/key configured — TLS disabled");
             None
@@ -110,32 +98,24 @@ impl Server {
         // ── Bind TCP listeners ────────────────────────────────────────────────
         let mut tcp_listeners = Vec::new();
         for addr in tcp_addrs {
-            match bind_listener(*addr) {
-                Ok(l) => {
-                    info!("TCP listening on {addr}");
-                    tcp_listeners.push(l);
-                }
-                Err(e) => {
-                    error!("TCP bind on {addr} failed: {e}");
-                    anyhow::bail!("TCP bind on {addr} failed: {e}");
-                }
-            }
+            let listener =
+                bind_listener(*addr).with_context(|| format!("TCP bind on {addr} failed"))?;
+            info!("TCP listening on {addr}");
+            tcp_listeners.push(listener);
         }
 
         let mut tls_listeners = Vec::new();
         if tls_cfg.is_some() {
             for addr in tls_addrs {
-                match bind_listener(*addr) {
-                    Ok(l) => {
-                        info!("TLS listening on {addr}");
-                        tls_listeners.push(l);
-                    }
-                    Err(e) => {
-                        error!("TLS bind on {addr} failed: {e}");
-                        anyhow::bail!("TLS bind on {addr} failed: {e}");
-                    }
-                }
+                let listener =
+                    bind_listener(*addr).with_context(|| format!("TLS bind on {addr} failed"))?;
+                info!("TLS listening on {addr}");
+                tls_listeners.push(listener);
             }
+        }
+
+        if tcp_listeners.is_empty() && tls_listeners.is_empty() {
+            anyhow::bail!("nothing to listen on: TCP needs -l, TLS needs -c and -k");
         }
 
         // ── Spawn worker thread pool ──────────────────────────────────────────
@@ -147,7 +127,7 @@ impl Server {
         };
 
         let num_workers = ctx.config.num_workers;
-        let mut senders = Vec::with_capacity(num_workers);
+        let mut senders = Vec::new();
         let shutdown = Arc::new(AtomicBool::new(false));
 
         for id in 0..num_workers {
@@ -164,7 +144,7 @@ impl Server {
                 .name(format!("rmbt-worker-{id}"))
                 .stack_size(2 * 1024 * 1024)
                 .spawn(move || worker_loop(id, &rx, &ctx2, &shutdown2))
-                .expect("failed to spawn worker thread");
+                .with_context(|| format!("cannot start worker thread {}", id + 1))?;
         }
 
         Ok((Self { shutdown, senders }, tcp_listeners, tls_listeners))
@@ -183,13 +163,6 @@ impl Server {
             .map(|l| (l, false))
             .chain(tls_listeners.into_iter().map(|l| (l, true)))
             .collect();
-
-        if all_std.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                "no listeners bound",
-            ));
-        }
 
         // Convert to mio listeners.  mio requires non-blocking mode.
         let mut mio_listeners: Vec<(MioListener, bool)> = all_std

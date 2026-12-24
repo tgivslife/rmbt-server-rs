@@ -17,6 +17,13 @@ fn try_cli(args: &[&str]) -> anyhow::Result<Option<Cli>> {
     parse_cli(&args)
 }
 
+fn error(args: &[&str]) -> String {
+    match try_cli(args) {
+        Ok(_) => panic!("accepted: {args:?}"),
+        Err(e) => e.to_string(),
+    }
+}
+
 fn addrs(list: &[&str]) -> Vec<SocketAddr> {
     list.iter().map(|a| a.parse().unwrap()).collect()
 }
@@ -114,6 +121,10 @@ fn listen_addresses_add_up_and_replace_the_tls_default() {
         "8443",
         "-L",
         "127.0.0.1:9443",
+        "-c",
+        "cert.pem",
+        "-k",
+        "key.pem",
     ]);
     assert_eq!(c.tcp_addrs, addrs(&["0.0.0.0:80", "[::1]:81"]));
     assert_eq!(c.tls_addrs, addrs(&["0.0.0.0:8443", "127.0.0.1:9443"]));
@@ -133,22 +144,33 @@ fn invalid_values_are_errors() {
         ["-L", "1.2.3.4"],
         ["-t", "many"],
         ["-t", "-1"],
+        ["-t", "0"],
         ["-log", "loud"],
         ["--syslog", "host"],
     ] {
-        assert!(try_cli(&args).is_err(), "{args:?}");
+        let e = error(&args);
+        assert!(e.starts_with("invalid ") && e.contains(args[1]), "{e}");
     }
 }
 
-/// As in the original: an option at the end without its value is ignored.
 #[test]
-fn a_missing_value_at_the_end_is_ignored() {
+fn an_option_without_its_value_is_an_error() {
     for flag in ["-l", "-L", "-c", "-k", "-S", "-t", "-log", "--syslog"] {
-        let c = cli(&[flag]);
-        assert!(c.tcp_addrs.is_empty(), "{flag}");
-        assert_eq!(c.tls_addrs.len(), 2, "{flag}");
-        assert_eq!(c.config.num_workers, 200, "{flag}");
+        assert_eq!(error(&[flag]), format!("{flag} needs a value after it"));
     }
+}
+
+#[test]
+fn certificate_and_key_need_each_other() {
+    assert!(error(&["-c", "cert.pem"]).starts_with("-c also needs -k"));
+    assert!(error(&["-k", "key.pem"]).starts_with("-k also needs -c"));
+}
+
+#[test]
+fn a_tls_address_needs_a_certificate() {
+    assert!(error(&["-l", "80", "-L", "443"]).starts_with("-L also needs -c and -k"));
+    // Not the default ones: plain TCP works without a certificate.
+    assert_eq!(cli(&["-l", "80"]).tls_addrs.len(), 2);
 }
 
 // ── Addresses ─────────────────────────────────────────────────────────────

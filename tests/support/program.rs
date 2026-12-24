@@ -2,9 +2,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener};
-#[cfg(unix)]
-use std::process::ExitStatus;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,9 +11,31 @@ use crate::support::net::{TempFile, TestCert};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_rmbt-server");
 
-/// Run the program with `args` until it ends by itself.
+/// Run the program with `args`, which must end by itself.
 pub fn run(args: &[&str]) -> Output {
-    Command::new(PROGRAM).args(args).output().unwrap()
+    let mut child = Command::new(PROGRAM)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if wait(&mut child).is_none() {
+        child.kill().unwrap();
+        panic!("still running: {args:?}: {:?}", child.wait_with_output());
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// Wait for up to five seconds until the program ends.
+fn wait(child: &mut Child) -> Option<ExitStatus> {
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    None
 }
 
 /// A local address that is free at the moment.
@@ -118,14 +138,7 @@ impl Program {
                 .unwrap()
                 .success()
         );
-        let until = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
-            }
-            assert!(Instant::now() < until, "still running after {name}");
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait(&mut self.child).unwrap_or_else(|| panic!("still running after {name}"))
     }
 }
 

@@ -46,7 +46,9 @@ pub fn build_tls_config(
         .map_err(|e| anyhow::anyhow!("TLS config error: {e}"))?
         .with_no_client_auth()
         .with_single_cert(cert_chain, private_key)
-        .map_err(|e| anyhow::anyhow!("TLS config error: {e}"))?;
+        .map_err(|e| {
+            anyhow::anyhow!("cannot use certificate '{cert_path}' with key '{key_path}': {e}")
+        })?;
 
     Ok(config)
 }
