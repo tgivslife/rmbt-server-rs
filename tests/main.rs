@@ -5,4 +5,6 @@
 mod config;
 mod events;
 mod protocol;
+mod stream;
 mod support;
+mod tls;

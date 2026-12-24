@@ -3,6 +3,8 @@
 //! Builds tokens the way the control server issues them. Kept apart from the server's own
 //! code on purpose, so that a mistake there does not cancel out in the tests.
 
+pub mod net;
+
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 

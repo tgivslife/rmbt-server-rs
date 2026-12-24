@@ -21,6 +21,12 @@ name = "main"
 path = "tests/main.rs"
 
 [dependencies]
+# Pure-Rust TLS (no OpenSSL dependency).
+rustls        = "0.23"
+
+# WebSocket framing — server-side only.
+tungstenite = { version = "0.29" }
+
 # HMAC-SHA1 (legacy v1 token) and HMAC-SHA256 (v2 token, open-rmbt-udp-ping schema).
 sha1 = "0.11"
 sha2 = "0.11"
@@ -42,3 +48,7 @@ fastrand    = "2"
 
 # Ergonomic error propagation.
 anyhow = "1"
+
+[dev-dependencies]
+# A fresh certificate for each TLS test, so that no private key is kept in the repository.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
