@@ -3,13 +3,14 @@ use std::net::TcpStream;
 use std::thread;
 
 use rmbt_server::config::constants::GREETING;
-use rmbt_server::stream::{detect_and_upgrade, Stream, Transport, Upgrade};
+use rmbt_server::stream::{Stream, Transport, Upgrade, detect_and_upgrade};
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
 use crate::support::net::{serve, tcp_pair};
 
-const RMBT_101: &str = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\n";
+const RMBT_101: &str =
+    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\n";
 /// The answer to the key of the example in RFC 6455, section 1.3.
 const WEBSOCKET_101: &str = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
                              Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
@@ -31,7 +32,10 @@ fn upgrade(request: &str, answer: &str) -> (TcpStream, Stream) {
 #[test]
 fn rmbt_continues_on_the_raw_connection() {
     // What the client sends right after the request belongs to the stream.
-    let (mut client, mut s) = upgrade("GET /rmbt HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\nTOKEN x\n", RMBT_101);
+    let (mut client, mut s) = upgrade(
+        "GET /rmbt HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\nTOKEN x\n",
+        RMBT_101,
+    );
     assert_eq!(s.kind_name(), "raw");
     assert_eq!(s.read_line().unwrap(), "TOKEN x");
     s.write_line("OK\n").unwrap();
@@ -64,7 +68,12 @@ fn hsts_is_part_of_every_answer_when_enabled() {
     ] {
         let hsts = "\r\nStrict-Transport-Security: max-age=31536000\r\n";
         assert!(serve(request, true, &[]).0.contains(hsts), "{request}");
-        assert!(!serve(request, false, &[]).0.contains("Strict-Transport-Security"), "{request}");
+        assert!(
+            !serve(request, false, &[])
+                .0
+                .contains("Strict-Transport-Security"),
+            "{request}"
+        );
     }
 }
 
@@ -86,36 +95,61 @@ fn a_request_without_upgrade_gets_426() {
 #[test]
 fn other_methods_get_405() {
     let (response, served) = serve("POST / HTTP/1.1\r\nUpgrade: RMBT\r\n\r\n", false, &[]);
-    assert_eq!(response, "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(
+        response,
+        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
     assert_eq!(served.unwrap_err().kind(), ErrorKind::InvalidData);
 }
 
 #[test]
 fn a_websocket_request_needs_a_key() {
     let (response, served) = serve("GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n", false, &[]);
-    assert_eq!((response.as_str(), served.unwrap_err().kind()), ("", ErrorKind::InvalidData));
+    assert_eq!(
+        (response.as_str(), served.unwrap_err().kind()),
+        ("", ErrorKind::InvalidData)
+    );
 }
 
 /// As in the original: the header is searched for as text, with exactly one space.
 #[test]
 fn an_upgrade_header_without_the_space_is_not_recognised() {
-    assert!(serve("GET / HTTP/1.1\r\nUpgrade:RMBT\r\n\r\n", false, &[]).0.starts_with("HTTP/1.1 426 "));
+    assert!(
+        serve("GET / HTTP/1.1\r\nUpgrade:RMBT\r\n\r\n", false, &[])
+            .0
+            .starts_with("HTTP/1.1 426 ")
+    );
     // ... and is found inside any other header.
-    assert!(serve("GET / HTTP/1.1\r\nX-Note: no upgrade: rmbt\r\n\r\n", false, &[]).0.starts_with("HTTP/1.1 101 "));
+    assert!(
+        serve(
+            "GET / HTTP/1.1\r\nX-Note: no upgrade: rmbt\r\n\r\n",
+            false,
+            &[]
+        )
+        .0
+        .starts_with("HTTP/1.1 101 ")
+    );
 }
 
 #[test]
 fn a_client_that_leaves_early_is_a_disconnect() {
     for request in ["", "GET / HTTP/1.1\r\nUpgrade: RM"] {
         let (response, served) = serve(request, false, &[]);
-        assert_eq!((response.as_str(), served.unwrap_err().kind()), ("", ErrorKind::UnexpectedEof));
+        assert_eq!(
+            (response.as_str(), served.unwrap_err().kind()),
+            ("", ErrorKind::UnexpectedEof)
+        );
     }
 }
 
 #[test]
 fn an_endless_request_is_refused() {
     let (mut client, server) = tcp_pair();
-    let served = thread::spawn(move || detect_and_upgrade(Transport::plain(server), false, &[], 1).err().map(|e| e.kind()));
+    let served = thread::spawn(move || {
+        detect_and_upgrade(Transport::plain(server), false, &[], 1)
+            .err()
+            .map(|e| e.kind())
+    });
     // The server stops reading after 8 KiB, so the rest may fail to be sent.
     let _ = client.write_all(format!("GET / HTTP/1.1\r\nX: {}", "x".repeat(9000)).as_bytes());
     assert_eq!(served.join().unwrap(), Some(ErrorKind::InvalidData));

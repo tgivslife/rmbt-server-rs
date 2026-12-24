@@ -11,9 +11,15 @@ use crate::support::net::{raw, websocket};
 #[test]
 fn a_stream_knows_its_kind_and_peer() {
     let (client, s) = raw();
-    assert_eq!((s.kind_name(), s.peer_addr()), ("raw", Some(client.local_addr().unwrap())));
+    assert_eq!(
+        (s.kind_name(), s.peer_addr()),
+        ("raw", Some(client.local_addr().unwrap()))
+    );
     let (client, s) = websocket();
-    assert_eq!((s.kind_name(), s.peer_addr()), ("websocket", Some(client.get_ref().local_addr().unwrap())));
+    assert_eq!(
+        (s.kind_name(), s.peer_addr()),
+        ("websocket", Some(client.get_ref().local_addr().unwrap()))
+    );
 }
 
 // ── Raw ─────────────────────────────────────────────────────────────────────────
@@ -36,7 +42,9 @@ fn raw_line_length_is_limited() {
     assert_eq!(s.read_line().unwrap(), line);
 
     // Refused as soon as it is too long, without waiting for a newline.
-    client.write_all("x".repeat(MAX_LINE_LENGTH + 1).as_bytes()).unwrap();
+    client
+        .write_all("x".repeat(MAX_LINE_LENGTH + 1).as_bytes())
+        .unwrap();
     assert_eq!(s.read_line().unwrap_err().kind(), ErrorKind::InvalidData);
 }
 
@@ -76,17 +84,31 @@ fn raw_writes_bytes_as_they_are() {
 #[test]
 fn websocket_frame_type_depends_on_the_length() {
     let (mut client, mut s) = websocket();
-    for (len, binary) in [(1, true), (2, false), (4093, false), (4094, true), (4096, true)] {
+    for (len, binary) in [
+        (1, true),
+        (2, false),
+        (4093, false),
+        (4094, true),
+        (4096, true),
+    ] {
         s.write_all(&vec![b'a'; len]).unwrap();
         let msg = client.read().unwrap();
-        assert_eq!((msg.len(), msg.is_binary(), msg.is_text()), (len, binary, !binary));
+        assert_eq!(
+            (msg.len(), msg.is_binary(), msg.is_text()),
+            (len, binary, !binary)
+        );
     }
 }
 
 #[test]
 fn websocket_lines_come_as_text_or_binary() {
     let (mut client, mut s) = websocket();
-    for msg in [Message::text("PING\n"), Message::text("PING\r\n"), Message::text("PING"), Message::binary(&b"PING\r\n"[..])] {
+    for msg in [
+        Message::text("PING\n"),
+        Message::text("PING\r\n"),
+        Message::text("PING"),
+        Message::binary(&b"PING\r\n"[..]),
+    ] {
         // A WebSocket ping in between is not a line.
         client.send(Message::Ping(Vec::new().into())).unwrap();
         client.send(msg).unwrap();
@@ -122,11 +144,17 @@ fn websocket_data_beyond_the_chunk_is_dropped() {
 fn websocket_close_ends_the_stream() {
     let (mut client, mut s) = websocket();
     client.close(None).unwrap();
-    assert_eq!(s.read_line().unwrap_err().kind(), ErrorKind::ConnectionReset);
+    assert_eq!(
+        s.read_line().unwrap_err().kind(),
+        ErrorKind::ConnectionReset
+    );
 
     let (mut client, mut s) = websocket();
     client.close(None).unwrap();
-    assert_eq!(s.read_exact(&mut [0u8; 4]).unwrap_err().kind(), ErrorKind::ConnectionReset);
+    assert_eq!(
+        s.read_exact(&mut [0u8; 4]).unwrap_err().kind(),
+        ErrorKind::ConnectionReset
+    );
 
     // The plain read reports it as the end of the data instead.
     let (mut client, mut s) = websocket();

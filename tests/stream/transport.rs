@@ -6,7 +6,7 @@ use rmbt_server::stream::Transport;
 use rmbt_server::tls::build_tls_config;
 use rustls::version::TLS13;
 
-use crate::support::net::{tcp_pair, TestCert};
+use crate::support::net::{TestCert, tcp_pair};
 
 #[test]
 fn plain_passes_bytes_through_and_knows_its_peer() {
@@ -63,5 +63,8 @@ fn a_failed_handshake_shows_on_the_first_read() {
     let (mut client, server) = tcp_pair();
     client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
     let mut t = Transport::tls(server, config).expect("no handshake yet");
-    assert_eq!(t.read(&mut [0u8; 1]).unwrap_err().kind(), ErrorKind::InvalidData);
+    assert_eq!(
+        t.read(&mut [0u8; 1]).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
 }

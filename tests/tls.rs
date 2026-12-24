@@ -7,11 +7,14 @@ use rmbt_server::tls::build_tls_config;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ProtocolVersion, SupportedProtocolVersion};
 
-use crate::support::net::{tcp_pair, TempFile, TestCert};
+use crate::support::net::{TempFile, TestCert, tcp_pair};
 
 /// Exchange a few bytes over TLS with a client that offers only `version`. Returns the
 /// protocol version, or `None` if the connection was refused.
-fn connect(tls13_only: bool, version: &'static SupportedProtocolVersion) -> Option<ProtocolVersion> {
+fn connect(
+    tls13_only: bool,
+    version: &'static SupportedProtocolVersion,
+) -> Option<ProtocolVersion> {
     let cert = TestCert::new();
     let config = Arc::new(build_tls_config(cert.cert.path(), cert.key.path(), tls13_only).unwrap());
     let (client, server) = tcp_pair();
@@ -24,7 +27,10 @@ fn connect(tls13_only: bool, version: &'static SupportedProtocolVersion) -> Opti
 
     let mut c = cert.client(client, &[version]);
     let mut buf = [0u8; 4];
-    let answered = c.write_all(b"ping").and_then(|_| c.read_exact(&mut buf)).is_ok();
+    let answered = c
+        .write_all(b"ping")
+        .and_then(|_| c.read_exact(&mut buf))
+        .is_ok();
     assert_eq!(echo.join().unwrap().is_ok(), answered);
     answered.then(|| {
         assert_eq!(&buf, b"ping");
@@ -55,7 +61,10 @@ fn unusable_files_are_reported_with_their_path() {
     let (cert, key, text) = (good.cert.path(), good.key.path(), text.path());
 
     assert!(error("no/such.pem", key).starts_with("cannot open cert file 'no/such.pem': "));
-    assert_eq!(error(text, key), format!("no certificates found in '{text}'"));
+    assert_eq!(
+        error(text, key),
+        format!("no certificates found in '{text}'")
+    );
     assert!(error(cert, "no/such.pem").starts_with("no usable private key in 'no/such.pem': "));
     assert!(error(cert, text).starts_with(&format!("no usable private key in '{text}': ")));
 }

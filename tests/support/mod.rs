@@ -10,13 +10,16 @@ pub mod program;
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::Sha256;
 
 pub fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 /// The v1 token: `<uuid>_<start>_<base64 HMAC-SHA1 of "<uuid>_<start>">`.
@@ -38,13 +41,19 @@ pub fn v2_bare(key: &str, ip: IpAddr, time: u32) -> String {
 
 /// The combined `<v1>_#v2#<v2>` token, as issued to a client at `ip`.
 pub fn make_test_token(key: &str, open_test_uuid: &str, start: i64, ip: IpAddr) -> String {
-    format!("{}_#v2#{}", make_v1(key, open_test_uuid, start), v2_bare(key, ip, start as u32))
+    format!(
+        "{}_#v2#{}",
+        make_v1(key, open_test_uuid, start),
+        v2_bare(key, ip, start as u32)
+    )
 }
 
 /// The signature of an `/ip` answer: base64 of `HMAC-SHA256(ip16 ‖ uuid16)`.
 pub fn ip_signature(key: &str, ip: IpAddr, open_test_uuid: &str) -> String {
     let hex = open_test_uuid.replace('-', "");
-    let uuid16: Vec<u8> = (0..16).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+    let uuid16: Vec<u8> = (0..16)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
     B64.encode(hmac_sha256(key, &[&ip16(ip)[..], &uuid16[..]].concat()))
 }
 

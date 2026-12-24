@@ -28,10 +28,13 @@ impl<S: Read + Write> Client<S> {
     /// Upgrade a new connection with an HTTP request, as a real client does.
     pub fn connect(mut stream: S, over_websocket: bool) -> Self {
         if over_websocket {
-            let (socket, _) = tungstenite::client("ws://localhost/rmbt", stream).unwrap_or_else(|e| panic!("{e}"));
+            let (socket, _) = tungstenite::client("ws://localhost/rmbt", stream)
+                .unwrap_or_else(|e| panic!("{e}"));
             return Client::WebSocket(Box::new(socket));
         }
-        stream.write_all(b"GET /rmbt HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\n").unwrap();
+        stream
+            .write_all(b"GET /rmbt HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\n")
+            .unwrap();
         let mut client = Client::Raw(BufReader::new(stream));
         assert_eq!(client.line(), "HTTP/1.1 101 Switching Protocols\r\n");
         loop {

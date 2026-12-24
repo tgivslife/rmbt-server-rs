@@ -1,14 +1,17 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+use log::{error, info};
 use std::io;
 use std::thread;
 use std::time::Duration;
-use log::{info, error};
 
-use crate::config::{Config, SecretKey, constants::{GREETING, CHUNK_SIZE, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE}};
+use crate::config::{
+    Config, SecretKey,
+    constants::{CHUNK_SIZE, GREETING, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE},
+};
 use crate::events::EventSink;
+use crate::protocol::token::{TokenResult, validate_token};
 use crate::stream::Stream;
-use crate::protocol::token::{validate_token, TokenResult};
 
 /// Outcome of a successful greeting, carried through to the connection's close event.
 pub struct Greeting {
@@ -52,7 +55,9 @@ pub fn run_greeting(
     // Some clients send a blank line between the HTTP upgrade and TOKEN; skip it.
     let line = loop {
         let l = stream.read_line()?;
-        if !l.trim().is_empty() { break l; }
+        if !l.trim().is_empty() {
+            break l;
+        }
     };
 
     // Parse "TOKEN <value>" — disconnect on any syntax error.
@@ -60,18 +65,28 @@ pub fn run_greeting(
         rest.trim()
     } else if line.trim_start().starts_with("QUIT") {
         stream.write_line("BYE\n")?;
-        return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "client sent QUIT before TOKEN"));
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "client sent QUIT before TOKEN",
+        ));
     } else {
         error!("[conn {}] expected TOKEN, got: {:?}", conn_id, line);
         stream.write_line("ERR\n")?;
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected TOKEN line"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected TOKEN line",
+        ));
     };
 
     // Split off the UUID for logging. The combined token starts with the v1
     // `<uuid>_...` prefix, so this yields the uuid for v2 tokens as well.
     let uuid = token_value.split('_').next().unwrap_or("?").to_string();
     // The `#v2#` marker selects v2 validation; otherwise the token is v1.
-    let token_type = if token_value.contains("#v2#") { "v2" } else { "v1" };
+    let token_type = if token_value.contains("#v2#") {
+        "v2"
+    } else {
+        "v1"
+    };
 
     // ── Validate HMAC + time window ───────────────────────────────────────────
     let label = if config.check_token {
@@ -79,9 +94,20 @@ pub fn run_greeting(
         let source_ip = stream.peer_addr().map(|sa| sa.ip());
         match validate_token(token_value, keys, conn_id, source_ip, config.v2_only) {
             TokenResult::Accepted { sleep_secs, label } => {
-                info!("[conn {}] valid token; uuid={} key='{}'", conn_id, uuid, label);
+                info!(
+                    "[conn {}] valid token; uuid={} key='{}'",
+                    conn_id, uuid, label
+                );
                 if let Some(s) = sink {
-                    s.auth(conn_id, client, &uuid, token_type, "accepted", Some(&label), None);
+                    s.auth(
+                        conn_id,
+                        client,
+                        &uuid,
+                        token_type,
+                        "accepted",
+                        Some(&label),
+                        None,
+                    );
                 }
                 // Sleep if the client connected slightly before the allowed start time.
                 if sleep_secs > 0 {
@@ -92,16 +118,35 @@ pub fn run_greeting(
             rejected => {
                 let reason = reject_reason(&rejected);
                 if let Some(s) = sink {
-                    s.auth(conn_id, client, &uuid, token_type, "rejected", None, Some(reason));
+                    s.auth(
+                        conn_id,
+                        client,
+                        &uuid,
+                        token_type,
+                        "rejected",
+                        None,
+                        Some(reason),
+                    );
                 }
                 stream.write_line("ERR\n")?;
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "token rejected"));
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "token rejected",
+                ));
             }
         }
     } else {
         info!("[conn {}] token NOT CHECKED; uuid={}", conn_id, uuid);
         if let Some(s) = sink {
-            s.auth(conn_id, client, &uuid, token_type, "not_checked", None, None);
+            s.auth(
+                conn_id,
+                client,
+                &uuid,
+                token_type,
+                "not_checked",
+                None,
+                None,
+            );
         }
         String::new()
     };
@@ -112,18 +157,22 @@ pub fn run_greeting(
     let chunksize_line = format!("CHUNKSIZE {CHUNK_SIZE} {MIN_CHUNK_SIZE} {MAX_CHUNK_SIZE}\n");
     stream.write_line(&chunksize_line)?;
 
-    Ok(Greeting { uuid, token_type, label })
+    Ok(Greeting {
+        uuid,
+        token_type,
+        label,
+    })
 }
 
 /// Map a rejecting [`TokenResult`] to a short machine-readable reason code for logging.
 fn reject_reason(result: &TokenResult) -> &'static str {
     match result {
-        TokenResult::InvalidHmac    => "invalid_hmac",
-        TokenResult::InvalidIp      => "invalid_ip",
+        TokenResult::InvalidHmac => "invalid_hmac",
+        TokenResult::InvalidIp => "invalid_ip",
         TokenResult::TooEarly { .. } => "too_early",
-        TokenResult::TooLate { .. }  => "too_late",
-        TokenResult::ParseError     => "parse_error",
-        TokenResult::V2Required     => "v2_required",
+        TokenResult::TooLate { .. } => "too_late",
+        TokenResult::ParseError => "parse_error",
+        TokenResult::V2Required => "v2_required",
         TokenResult::Accepted { .. } => "accepted",
     }
 }

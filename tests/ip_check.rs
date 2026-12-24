@@ -6,28 +6,39 @@ use std::sync::Arc;
 use std::thread;
 
 use rmbt_server::config::SecretKey;
-use rmbt_server::ip_check::{ip_response, matches, IpAnswer, IpError};
-use rmbt_server::stream::{detect_and_upgrade, Transport};
+use rmbt_server::ip_check::{IpAnswer, IpError, ip_response, matches};
+use rmbt_server::stream::{Transport, detect_and_upgrade};
 use rmbt_server::tls::build_tls_config;
 use rustls::version::TLS13;
 
-use crate::support::net::{serve, tcp_pair, TestCert};
+use crate::support::net::{TestCert, serve, tcp_pair};
 use crate::support::{ip_signature, make_test_token, now_secs};
 
 const UUID: &str = "f71d53f4-c67c-4b99-b319-979f714cd408";
 
 fn key(key: &str, label: &str) -> SecretKey {
-    SecretKey { key: key.into(), label: label.into() }
+    SecretKey {
+        key: key.into(),
+        label: label.into(),
+    }
 }
 
 /// Two control servers, each with its own key for this measurement server.
 fn keys() -> Vec<SecretKey> {
-    vec![key("control-a-secret", "control-a"), key("control-b-secret", "control-b")]
+    vec![
+        key("control-a-secret", "control-a"),
+        key("control-b-secret", "control-b"),
+    ]
 }
 
 /// Token issued by control server B for `issued_for`.
 fn token_b(issued_for: &str) -> String {
-    make_test_token("control-b-secret", UUID, now_secs(), issued_for.parse().unwrap())
+    make_test_token(
+        "control-b-secret",
+        UUID,
+        now_secs(),
+        issued_for.parse().unwrap(),
+    )
 }
 
 /// Request `fields` (a JSON object body without braces) plus a valid token
@@ -64,10 +75,17 @@ fn nat_types_match_control_server() {
     let p = "213.47.60.109";
     let nat = |fields: &str| json(fields, p);
     assert!(nat("").starts_with(r#"{"v":"4","ip":"213.47.60.109","nat_type":"is_ipv4","#));
-    assert!(nat(r#""client_ip_local":"192.168.1.5""#).contains(r#""nat_type":"nat_local_to_public_ipv4""#));
+    assert!(
+        nat(r#""client_ip_local":"192.168.1.5""#)
+            .contains(r#""nat_type":"nat_local_to_public_ipv4""#)
+    );
     assert!(nat(r#""client_ip_local":"213.47.60.109""#).contains(r#""nat_type":"no_nat_ipv4""#));
-    assert!(nat(r#""client_ip_local":"::ffff:213.47.60.109""#).contains(r#""nat_type":"no_nat_ipv4""#));
-    assert!(nat(r#""client_ip_local":"fe80::1""#).contains(r#""nat_type":"nat_ipv6_to_public_ipv4""#));
+    assert!(
+        nat(r#""client_ip_local":"::ffff:213.47.60.109""#).contains(r#""nat_type":"no_nat_ipv4""#)
+    );
+    assert!(
+        nat(r#""client_ip_local":"fe80::1""#).contains(r#""nat_type":"nat_ipv6_to_public_ipv4""#)
+    );
     assert!(nat(r#""client_ip_local":null,"client_uuid":"x""#).contains(r#""nat_type":"is_ipv4""#));
     assert!(nat(r#""client_ip_local":"  ""#).contains(r#""nat_type":"is_ipv4""#));
 }
@@ -78,8 +96,13 @@ fn ipv6_and_mapped_clients() {
     assert!(r.starts_with(r#"{"v":"6","ip":"2001:db8::1","nat_type":"no_nat_ipv6","#));
     // Dual-stack listener: IPv4 client shows up as ::ffff:a.b.c.d.
     let r = json("", "::ffff:198.51.100.7");
-    assert!(r.starts_with(r#"{"v":"4","ip":"198.51.100.7","nat_type":"is_ipv4","matching_ip":true,"#));
-    assert!(json(r#""client_ip_local":"10.0.0.2""#, "10.0.0.1").contains(r#""nat_type":"nat_local_to_local_ipv4""#));
+    assert!(
+        r.starts_with(r#"{"v":"4","ip":"198.51.100.7","nat_type":"is_ipv4","matching_ip":true,"#)
+    );
+    assert!(
+        json(r#""client_ip_local":"10.0.0.2""#, "10.0.0.1")
+            .contains(r#""nat_type":"nat_local_to_local_ipv4""#)
+    );
 }
 
 #[test]
@@ -88,36 +111,71 @@ fn rejects_bad_requests() {
     assert_eq!(status(""), "400");
     assert_eq!(status("{x"), "400");
     assert_eq!(status("[]"), "400");
-    assert_eq!(status(&format!(r#"{{"token":"{tok}","client_ip_local":"nope"}}"#)), "400");
-    assert_eq!(status(&format!(r#"{{"token":"{tok}","client_ip_local":5}}"#)), "400");
-    assert_eq!(status(&format!(r#"{{"token":"{tok}","client_ip_local":{{}}}}"#)), "400");
+    assert_eq!(
+        status(&format!(r#"{{"token":"{tok}","client_ip_local":"nope"}}"#)),
+        "400"
+    );
+    assert_eq!(
+        status(&format!(r#"{{"token":"{tok}","client_ip_local":5}}"#)),
+        "400"
+    );
+    assert_eq!(
+        status(&format!(r#"{{"token":"{tok}","client_ip_local":{{}}}}"#)),
+        "400"
+    );
     assert_eq!(status(r#"{"token":5}"#), "400");
 }
 
 #[test]
 fn without_token_the_answer_is_unsigned() {
     let ip = "203.0.113.1".parse().unwrap();
-    for body in ["{}", r#"{"token":null}"#, r#"{"token":"  "}"#, r#"{"client_ip_local":"192.168.1.5"}"#] {
+    for body in [
+        "{}",
+        r#"{"token":null}"#,
+        r#"{"token":"  "}"#,
+        r#"{"client_ip_local":"192.168.1.5"}"#,
+    ] {
         let a = ip_response(body.as_bytes(), ip, &keys(), 1).ok().unwrap();
-        assert!(!a.json.contains("matching_ip") && !a.json.contains("signature"), "{}", a.json);
+        assert!(
+            !a.json.contains("matching_ip") && !a.json.contains("signature"),
+            "{}",
+            a.json
+        );
         assert!(a.note.contains("unsigned"), "{}", a.note);
     }
-    let a = ip_response(br#"{"client_ip_local":"192.168.1.5"}"#, ip, &keys(), 1).ok().unwrap();
-    assert_eq!(a.json, r#"{"v":"4","ip":"203.0.113.1","nat_type":"nat_local_to_public_ipv4"}"#);
+    let a = ip_response(br#"{"client_ip_local":"192.168.1.5"}"#, ip, &keys(), 1)
+        .ok()
+        .unwrap();
+    assert_eq!(
+        a.json,
+        r#"{"v":"4","ip":"203.0.113.1","nat_type":"nat_local_to_public_ipv4"}"#
+    );
 }
 
 #[test]
 fn a_given_token_must_be_valid() {
     assert_eq!(status(r#"{"token":"garbage"}"#), "403");
-    let unknown = make_test_token("unknown-secret", UUID, now_secs(), "203.0.113.1".parse().unwrap());
+    let unknown = make_test_token(
+        "unknown-secret",
+        UUID,
+        now_secs(),
+        "203.0.113.1".parse().unwrap(),
+    );
     assert_eq!(status(&format!(r#"{{"token":"{unknown}"}}"#)), "403");
-    let expired = make_test_token("control-a-secret", UUID, now_secs() - 3600, "203.0.113.1".parse().unwrap());
+    let expired = make_test_token(
+        "control-a-secret",
+        UUID,
+        now_secs() - 3600,
+        "203.0.113.1".parse().unwrap(),
+    );
     assert_eq!(status(&format!(r#"{{"token":"{expired}"}}"#)), "403");
 }
 
 #[test]
 fn signs_with_the_key_that_issued_the_token() {
-    let a = answer(r#""test_uuid":"ignored""#, "203.0.113.1").ok().unwrap();
+    let a = answer(r#""test_uuid":"ignored""#, "203.0.113.1")
+        .ok()
+        .unwrap();
     assert!(a.note.contains("key 'control-b'"), "{}", a.note);
     assert!(!a.json.contains("is_proxy"));
     assert!(!a.json.contains("salt"));
@@ -136,7 +194,9 @@ fn matching_ip_reports_whether_the_token_was_issued_for_this_address() {
 
     // Control server saw IPv4, this server sees IPv6: still signed, matching_ip false.
     let body = format!(r#"{{"token":"{}"}}"#, token_b("203.0.113.1"));
-    let other = ip_response(body.as_bytes(), "2001:db8::7".parse().unwrap(), &keys(), 1).ok().unwrap();
+    let other = ip_response(body.as_bytes(), "2001:db8::7".parse().unwrap(), &keys(), 1)
+        .ok()
+        .unwrap();
     assert!(other.json.contains(r#""ip":"2001:db8::7""#));
     assert!(other.json.contains(r#""matching_ip":false"#));
     assert!(other.json.contains(r#""signature":"#));
@@ -148,15 +208,20 @@ fn without_keys_a_token_is_refused() {
     let ip = "203.0.113.1".parse().unwrap();
     let body = format!(r#"{{"token":"{}"}}"#, token_b("203.0.113.1"));
     assert!(ip_response(body.as_bytes(), ip, &[], 1).is_err());
-    assert_eq!(ip_response(b"{}", ip, &[], 1).ok().unwrap().json,
-               r#"{"v":"4","ip":"203.0.113.1","nat_type":"is_ipv4"}"#);
+    assert_eq!(
+        ip_response(b"{}", ip, &[], 1).ok().unwrap().json,
+        r#"{"v":"4","ip":"203.0.113.1","nat_type":"is_ipv4"}"#
+    );
 }
 
 #[test]
 fn content_type() {
     let code = |header: &str| post(header, "{}").0[9..12].to_string();
     assert_eq!(code("Content-Type: application/json\r\n"), "200");
-    assert_eq!(code("Content-Type: Application/JSON; charset=utf-8\r\n"), "200");
+    assert_eq!(
+        code("Content-Type: Application/JSON; charset=utf-8\r\n"),
+        "200"
+    );
     assert_eq!(code("Content-Type: text/plain\r\n"), "415");
     assert_eq!(code(""), "415");
 }
@@ -167,17 +232,39 @@ fn parses_uuid() {
     let ip = "203.0.113.1".parse().unwrap();
     let with = |uuid: &str| {
         let token = make_test_token("control-a-secret", uuid, now_secs(), ip);
-        ip_response(format!(r#"{{"token":"{token}"}}"#).as_bytes(), ip, &keys(), 1)
+        ip_response(
+            format!(r#"{{"token":"{token}"}}"#).as_bytes(),
+            ip,
+            &keys(),
+            1,
+        )
     };
     let signature = ip_signature("control-a-secret", ip, UUID);
     assert!(with(UUID).ok().unwrap().json.contains(&signature));
-    assert!(with(&UUID.to_uppercase()).ok().unwrap().json.contains(&signature));
+    assert!(
+        with(&UUID.to_uppercase())
+            .ok()
+            .unwrap()
+            .json
+            .contains(&signature)
+    );
 
     let refused = |uuid: &str| with(uuid).err().unwrap();
-    assert_eq!(refused(&format!("O{UUID}")), ("403 Forbidden", "invalid token: malformed".into()));
-    assert_eq!(refused("f71d53f4c67c4b99b319979f714cd408"), ("403 Forbidden", "invalid token: malformed".into()));
-    assert_eq!(refused("+71d53f4-c67c-4b99-b319-979f714cd408"),
-               ("403 Forbidden", "invalid token: malformed open test UUID".into()));
+    assert_eq!(
+        refused(&format!("O{UUID}")),
+        ("403 Forbidden", "invalid token: malformed".into())
+    );
+    assert_eq!(
+        refused("f71d53f4c67c4b99b319979f714cd408"),
+        ("403 Forbidden", "invalid token: malformed".into())
+    );
+    assert_eq!(
+        refused("+71d53f4-c67c-4b99-b319-979f714cd408"),
+        (
+            "403 Forbidden",
+            "invalid token: malformed open test UUID".into()
+        )
+    );
 }
 
 #[test]
@@ -185,7 +272,12 @@ fn signature_binds_ip_and_uuid() {
     let sign = |key_text: &str, uuid: &str, ip: &str| {
         let ip: IpAddr = ip.parse().unwrap();
         let token = make_test_token(key_text, uuid, now_secs(), ip);
-        let a = ip_response(format!(r#"{{"token":"{token}"}}"#).as_bytes(), ip, &[key(key_text, "k")], 1);
+        let a = ip_response(
+            format!(r#"{{"token":"{token}"}}"#).as_bytes(),
+            ip,
+            &[key(key_text, "k")],
+            1,
+        );
         let v: serde_json::Value = serde_json::from_str(&a.ok().unwrap().json).unwrap();
         v["signature"].as_str().unwrap().to_string()
     };
@@ -196,7 +288,14 @@ fn signature_binds_ip_and_uuid() {
     assert_eq!(sig, sign("testkey12345", UUID, "::ffff:203.0.113.1"));
     // Any change of IP, UUID or key changes the signature.
     assert_ne!(sig, sign("testkey12345", UUID, "203.0.113.2"));
-    assert_ne!(sig, sign("testkey12345", "f61d53f4-c67c-4b99-b319-979f714cd408", "203.0.113.1"));
+    assert_ne!(
+        sig,
+        sign(
+            "testkey12345",
+            "f61d53f4-c67c-4b99-b319-979f714cd408",
+            "203.0.113.1"
+        )
+    );
     assert_ne!(sig, sign("otherkey", UUID, "203.0.113.1"));
 }
 
@@ -206,7 +305,10 @@ const NO_CACHE: &str = "Cache-Control: no-cache, no-store, max-age=0, must-reval
 
 /// `POST /ip` with `body` and its length; `headers` are complete lines.
 fn post(headers: &str, body: &str) -> (String, std::io::Result<String>) {
-    let request = format!("POST /ip HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len());
+    let request = format!(
+        "POST /ip HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
     serve(&request, false, &keys())
 }
 
@@ -221,7 +323,10 @@ fn post_answers_with_the_address_of_the_connection() {
             body.len()
         )
     );
-    assert_eq!(served.unwrap(), "POST /ip -> 200 (is_ipv4, no token, unsigned)");
+    assert_eq!(
+        served.unwrap(),
+        "POST /ip -> 200 (is_ipv4, no token, unsigned)"
+    );
 }
 
 #[test]
@@ -229,9 +334,17 @@ fn post_with_a_token_is_signed() {
     let body = format!(r#"{{"token":"{}"}}"#, token_b("127.0.0.1"));
     let (response, served) = post("content-type: application/json\r\n", &body);
     let signature = ip_signature("control-b-secret", "127.0.0.1".parse().unwrap(), UUID);
-    let expected = format!(r#"{{"v":"4","ip":"127.0.0.1","nat_type":"is_ipv4","matching_ip":true,"signature":"{signature}"}}"#);
-    assert!(response.ends_with(&format!("\r\n\r\n{expected}")), "{response}");
-    assert_eq!(served.unwrap(), "POST /ip -> 200 (is_ipv4, key 'control-b', matching_ip=true, signed)");
+    let expected = format!(
+        r#"{{"v":"4","ip":"127.0.0.1","nat_type":"is_ipv4","matching_ip":true,"signature":"{signature}"}}"#
+    );
+    assert!(
+        response.ends_with(&format!("\r\n\r\n{expected}")),
+        "{response}"
+    );
+    assert_eq!(
+        served.unwrap(),
+        "POST /ip -> 200 (is_ipv4, key 'control-b', matching_ip=true, signed)"
+    );
 }
 
 #[test]
@@ -250,33 +363,68 @@ fn preflight_and_cross_origin_answers() {
     assert_eq!(served.unwrap(), "OPTIONS /ip -> 200");
 
     let (response, _) = post("Content-Type: application/json\r\nOrigin: null\r\n", "{}");
-    assert!(response.contains("\r\nAccess-Control-Allow-Origin: *\r\n"), "{response}");
+    assert!(
+        response.contains("\r\nAccess-Control-Allow-Origin: *\r\n"),
+        "{response}"
+    );
 }
 
 #[test]
 fn unsuitable_requests_get_their_status() {
     let (response, served) = serve("GET /ip HTTP/1.1\r\n\r\n", false, &keys());
-    assert!(response.starts_with("HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: POST, OPTIONS\r\n"), "{response}");
+    assert!(
+        response.starts_with(
+            "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: POST, OPTIONS\r\n"
+        ),
+        "{response}"
+    );
     assert_eq!(served.unwrap(), "GET /ip -> 405");
 
-    let (response, _) = serve("POST /ip HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", false, &keys());
-    assert!(response.starts_with("HTTP/1.1 411 Length Required\r\n"), "{response}");
-    assert!(response.ends_with(r#"{"error":["Content-Length required"]}"#), "{response}");
+    let (response, _) = serve(
+        "POST /ip HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        false,
+        &keys(),
+    );
+    assert!(
+        response.starts_with("HTTP/1.1 411 Length Required\r\n"),
+        "{response}"
+    );
+    assert!(
+        response.ends_with(r#"{"error":["Content-Length required"]}"#),
+        "{response}"
+    );
 
     // The limit is 8192 bytes.
     let json = "Content-Type: application/json\r\n";
     let (response, _) = post(json, &format!("{{}}{}", " ".repeat(8190)));
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
     let (response, _) = post(json, &format!("{{}}{}", " ".repeat(8191)));
-    assert!(response.starts_with("HTTP/1.1 413 Content Too Large\r\n"), "{response}");
+    assert!(
+        response.starts_with("HTTP/1.1 413 Content Too Large\r\n"),
+        "{response}"
+    );
 }
 
 #[test]
 fn an_incomplete_request_is_not_answered() {
-    let (response, served) = serve("POST /ip HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}", false, &keys());
-    assert_eq!((response.as_str(), served.unwrap_err().kind()), ("", ErrorKind::UnexpectedEof));
-    let (response, served) = serve("POST /ip HTTP/1.1\r\nContent-Length: ten\r\n\r\n", false, &keys());
-    assert_eq!((response.as_str(), served.unwrap_err().kind()), ("", ErrorKind::InvalidData));
+    let (response, served) = serve(
+        "POST /ip HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}",
+        false,
+        &keys(),
+    );
+    assert_eq!(
+        (response.as_str(), served.unwrap_err().kind()),
+        ("", ErrorKind::UnexpectedEof)
+    );
+    let (response, served) = serve(
+        "POST /ip HTTP/1.1\r\nContent-Length: ten\r\n\r\n",
+        false,
+        &keys(),
+    );
+    assert_eq!(
+        (response.as_str(), served.unwrap_err().kind()),
+        ("", ErrorKind::InvalidData)
+    );
 }
 
 #[test]
@@ -284,12 +432,17 @@ fn over_tls_the_answer_ends_cleanly() {
     let cert = TestCert::new();
     let config = Arc::new(build_tls_config(cert.cert.path(), cert.key.path(), false).unwrap());
     let (client, server) = tcp_pair();
-    let served = thread::spawn(move || detect_and_upgrade(Transport::tls(server, config).unwrap(), true, &[], 1).is_ok());
+    let served = thread::spawn(move || {
+        detect_and_upgrade(Transport::tls(server, config).unwrap(), true, &[], 1).is_ok()
+    });
     let mut client = cert.client(client, &[&TLS13]);
     client.write_all(b"OPTIONS /ip HTTP/1.1\r\n\r\n").unwrap();
     // Without the TLS end marker this would be an error.
     let mut response = String::new();
     client.read_to_string(&mut response).unwrap();
-    assert!(response.contains("\r\nStrict-Transport-Security: max-age=31536000\r\n"), "{response}");
+    assert!(
+        response.contains("\r\nStrict-Transport-Security: max-age=31536000\r\n"),
+        "{response}"
+    );
     assert!(served.join().unwrap());
 }

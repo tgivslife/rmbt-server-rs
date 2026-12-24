@@ -1,8 +1,8 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+use log::{error, info};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use log::{info, error};
 
 use rmbt_server::config::parser::parse_cli;
 use rmbt_server::events::EventSink;
@@ -32,7 +32,7 @@ async fn run() -> Result<(), ()> {
     // (Logging is not yet initialised here, so report on stderr.)
     let cli = match parse_cli(&args).map_err(|e| eprintln!("error: {e}"))? {
         Some(c) => c,
-        None    => return Ok(()),
+        None => return Ok(()),
     };
     let config = cli.config;
 
@@ -43,13 +43,22 @@ async fn run() -> Result<(), ()> {
     }
 
     info!("starting rmbt-server v{}", env!("RMBT_SERVER_VERSION"));
-    info!("version string: {}", rmbt_server::config::constants::GREETING.trim());
+    info!(
+        "version string: {}",
+        rmbt_server::config::constants::GREETING.trim()
+    );
 
     // Set up the optional UDP syslog event sink for structured per-connection logging.
     let sink = match config.syslog_target {
         Some(target) => match EventSink::new(target) {
-            Ok(s)  => { info!("syslog event logging to {target}"); Some(Arc::new(s)) }
-            Err(e) => { error!("syslog target {target} unusable: {e}"); std::process::exit(1); }
+            Ok(s) => {
+                info!("syslog event logging to {target}");
+                Some(Arc::new(s))
+            }
+            Err(e) => {
+                error!("syslog target {target} unusable: {e}");
+                std::process::exit(1);
+            }
         },
         None => None,
     };
@@ -69,7 +78,9 @@ async fn run() -> Result<(), ()> {
     // Set up a Ctrl+C / SIGTERM handler that sets the shutdown flag.
     let shutdown = server.shutdown_signal();
     tokio::spawn(async move {
-        tokio::signal::ctrl_c().await.expect("failed to listen for Ctrl+C");
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to listen for Ctrl+C");
         info!("shutdown signal received");
         shutdown.store(true, Ordering::Relaxed);
     });

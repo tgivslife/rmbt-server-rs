@@ -1,7 +1,7 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use std::net::SocketAddr;
 use log::LevelFilter;
+use std::net::SocketAddr;
 
 pub mod constants;
 pub mod parser;
@@ -22,7 +22,7 @@ pub struct SecretKey {
 pub struct Config {
     // ── TLS certificate paths ─────────────────────────────────────────────────
     pub cert_path: Option<String>,
-    pub key_path:  Option<String>,
+    pub key_path: Option<String>,
     /// When true, restrict TLS to version 1.3; reject TLS 1.2.
     /// Default false (TLS 1.2 and 1.3 both accepted).
     pub tls13_only: bool,
@@ -59,17 +59,17 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            cert_path:       None,
-            key_path:        None,
-            tls13_only:      false,
-            hsts:            false,
-            num_workers:     200,
+            cert_path: None,
+            key_path: None,
+            tls13_only: false,
+            hsts: false,
+            num_workers: 200,
             secret_key_path: "secret.key".to_string(),
-            check_token:     true,
-            v2_only:         false,
-            log_level:       LevelFilter::Off,
-            syslog_target:   None,
-            log_full_ip:     false,
+            check_token: true,
+            v2_only: false,
+            log_level: LevelFilter::Off,
+            syslog_target: None,
+            log_full_ip: false,
         }
     }
 }

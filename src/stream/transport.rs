@@ -1,9 +1,9 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+use rustls::ServerConnection;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use rustls::ServerConnection;
 
 /// Unified transport layer: either a plain TCP socket or a TLS-wrapped socket.
 ///
@@ -25,15 +25,16 @@ impl Transport {
 
     /// Perform a TLS server handshake and return a TLS transport.
     pub fn tls(stream: TcpStream, tls_cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
-        let conn = ServerConnection::new(tls_cfg)
-            .map_err(io::Error::other)?;
-        Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(conn, stream))))
+        let conn = ServerConnection::new(tls_cfg).map_err(io::Error::other)?;
+        Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(
+            conn, stream,
+        ))))
     }
 
     pub fn peer_addr(&self) -> Option<SocketAddr> {
         match self {
             Transport::Plain(s) => s.peer_addr().ok(),
-            Transport::Tls(s)   => s.get_ref().peer_addr().ok(),
+            Transport::Tls(s) => s.get_ref().peer_addr().ok(),
         }
     }
 
@@ -51,7 +52,7 @@ impl Read for Transport {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Transport::Plain(s) => s.read(buf),
-            Transport::Tls(s)   => s.read(buf),
+            Transport::Tls(s) => s.read(buf),
         }
     }
 }
@@ -60,13 +61,13 @@ impl Write for Transport {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Transport::Plain(s) => s.write(buf),
-            Transport::Tls(s)   => s.write(buf),
+            Transport::Tls(s) => s.write(buf),
         }
     }
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Transport::Plain(s) => s.flush(),
-            Transport::Tls(s)   => s.flush(),
+            Transport::Tls(s) => s.flush(),
         }
     }
 }

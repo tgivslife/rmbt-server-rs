@@ -3,18 +3,20 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use rmbt_server::config::SecretKey;
 use rmbt_server::events::EventSink;
-use rmbt_server::stream::{detect_and_upgrade, Stream, Transport, Upgrade};
+use rmbt_server::stream::{Stream, Transport, Upgrade, detect_and_upgrade};
 use rustls::pki_types::CertificateDer;
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, SupportedProtocolVersion};
-use tungstenite::protocol::Role;
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, StreamOwned, SupportedProtocolVersion,
+};
 use tungstenite::WebSocket;
+use tungstenite::protocol::Role;
 
 /// A connected pair of sockets: (client, server). Reads and writes give up after five
 /// seconds, so that a mistake fails the test instead of hanging it.
@@ -44,14 +46,20 @@ fn set_options(s: &TcpStream) {
 /// A raw stream on the server's side, and the client's socket.
 pub fn raw() -> (TcpStream, Stream) {
     let (client, server) = tcp_pair();
-    (client, Stream::Raw(BufReader::new(Transport::plain(server))))
+    (
+        client,
+        Stream::Raw(BufReader::new(Transport::plain(server))),
+    )
 }
 
 /// A WebSocket stream on the server's side, and the client's WebSocket.
 pub fn websocket() -> (WebSocket<TcpStream>, Stream) {
     let (client, server) = tcp_pair();
     let server = WebSocket::from_raw_socket(Transport::plain(server), Role::Server, None);
-    (WebSocket::from_raw_socket(client, Role::Client, None), Stream::WebSocket(Box::new(server)))
+    (
+        WebSocket::from_raw_socket(client, Role::Client, None),
+        Stream::WebSocket(Box::new(server)),
+    )
 }
 
 /// Receives the events of a sink, as a syslog collector would.
@@ -60,8 +68,13 @@ pub struct Collector(UdpSocket);
 impl Collector {
     pub fn new() -> (EventSink, Self) {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        (EventSink::new(socket.local_addr().unwrap()).unwrap(), Self(socket))
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        (
+            EventSink::new(socket.local_addr().unwrap()).unwrap(),
+            Self(socket),
+        )
     }
 
     pub fn addr(&self) -> String {
@@ -102,7 +115,11 @@ pub struct TempFile(PathBuf);
 impl TempFile {
     pub fn new(content: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!("rmbt-server-{}-{}.pem", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let name = format!(
+            "rmbt-server-{}-{}.pem",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, content).unwrap();
         Self(path)
@@ -148,7 +165,8 @@ impl TestCert {
         let config = ClientConfig::builder_with_protocol_versions(versions)
             .with_root_certificates(roots)
             .with_no_client_auth();
-        let conn = ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
+        let conn =
+            ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
         StreamOwned::new(conn, tcp)
     }
 }

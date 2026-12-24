@@ -2,16 +2,22 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use rmbt_server::config::constants::{MAX_ACCEPT_EARLY, MAX_ACCEPT_LATE};
 use rmbt_server::config::SecretKey;
-use rmbt_server::protocol::token::{check_ip_token, validate_token, TokenResult};
+use rmbt_server::config::constants::{MAX_ACCEPT_EARLY, MAX_ACCEPT_LATE};
+use rmbt_server::protocol::token::{TokenResult, check_ip_token, validate_token};
 
 use crate::support::{make_test_token, make_v1, now_secs, v2_bare};
 
 fn two_keys() -> Vec<SecretKey> {
     vec![
-        SecretKey { key: "control-a-secret".into(), label: "control-a".into() },
-        SecretKey { key: "control-b-secret".into(), label: "control-b".into() },
+        SecretKey {
+            key: "control-a-secret".into(),
+            label: "control-a".into(),
+        },
+        SecretKey {
+            key: "control-b-secret".into(),
+            label: "control-b".into(),
+        },
     ]
 }
 
@@ -31,7 +37,9 @@ fn ip_token_matching_ip_false_for_other_address() {
     let issued_for: IpAddr = "62.1.2.3".parse().unwrap();
     let tok = make_test_token("control-a-secret", UUID, now_secs(), issued_for);
     let keys = two_keys();
-    let t = check_ip_token(&tok, &keys, 1, "2001:db8::1".parse().unwrap()).ok().unwrap();
+    let t = check_ip_token(&tok, &keys, 1, "2001:db8::1".parse().unwrap())
+        .ok()
+        .unwrap();
     assert_eq!(t.key.label, "control-a");
     assert!(!t.matching_ip);
 }
@@ -40,36 +48,79 @@ fn ip_token_matching_ip_false_for_other_address() {
 fn ip_token_v1_only_or_broken_v2_is_not_matching_ip() {
     let ip: IpAddr = "62.1.2.3".parse().unwrap();
     let v1 = make_v1("control-a-secret", UUID, now_secs());
-    assert!(!check_ip_token(&v1, &two_keys(), 1, ip).ok().unwrap().matching_ip);
+    assert!(
+        !check_ip_token(&v1, &two_keys(), 1, ip)
+            .ok()
+            .unwrap()
+            .matching_ip
+    );
     let broken = format!("{v1}_#v2#notbase64!");
-    assert!(!check_ip_token(&broken, &two_keys(), 1, ip).ok().unwrap().matching_ip);
+    assert!(
+        !check_ip_token(&broken, &two_keys(), 1, ip)
+            .ok()
+            .unwrap()
+            .matching_ip
+    );
     // v2 issued with a different key than v1 does not count.
     let other = make_test_token("control-b-secret", UUID, now_secs(), ip);
     let mixed = format!("{v1}_#v2#{}", other.split_once("_#v2#").unwrap().1);
-    assert!(!check_ip_token(&mixed, &two_keys(), 1, ip).ok().unwrap().matching_ip);
+    assert!(
+        !check_ip_token(&mixed, &two_keys(), 1, ip)
+            .ok()
+            .unwrap()
+            .matching_ip
+    );
 }
 
 #[test]
 fn ip_token_rejects_invalid_v1() {
     let ip: IpAddr = "62.1.2.3".parse().unwrap();
     let unknown = make_test_token("unknown-secret", UUID, now_secs(), ip);
-    assert!(matches!(check_ip_token(&unknown, &two_keys(), 1, ip), Err(TokenResult::InvalidHmac)));
-    let late = make_test_token("control-a-secret", UUID, now_secs() - MAX_ACCEPT_LATE - 5, ip);
-    assert!(matches!(check_ip_token(&late, &two_keys(), 1, ip), Err(TokenResult::TooLate { .. })));
-    let early = make_test_token("control-a-secret", UUID, now_secs() + MAX_ACCEPT_EARLY + 5, ip);
-    assert!(matches!(check_ip_token(&early, &two_keys(), 1, ip), Err(TokenResult::TooEarly { .. })));
-    assert!(matches!(check_ip_token("garbage", &two_keys(), 1, ip), Err(TokenResult::ParseError)));
+    assert!(matches!(
+        check_ip_token(&unknown, &two_keys(), 1, ip),
+        Err(TokenResult::InvalidHmac)
+    ));
+    let late = make_test_token(
+        "control-a-secret",
+        UUID,
+        now_secs() - MAX_ACCEPT_LATE - 5,
+        ip,
+    );
+    assert!(matches!(
+        check_ip_token(&late, &two_keys(), 1, ip),
+        Err(TokenResult::TooLate { .. })
+    ));
+    let early = make_test_token(
+        "control-a-secret",
+        UUID,
+        now_secs() + MAX_ACCEPT_EARLY + 5,
+        ip,
+    );
+    assert!(matches!(
+        check_ip_token(&early, &two_keys(), 1, ip),
+        Err(TokenResult::TooEarly { .. })
+    ));
+    assert!(matches!(
+        check_ip_token("garbage", &two_keys(), 1, ip),
+        Err(TokenResult::ParseError)
+    ));
     // A valid v2 part cannot stand in for a broken v1 part.
     let tok = make_test_token("control-a-secret", UUID, now_secs(), ip);
     let v2 = tok.split_once("_#v2#").unwrap().1;
     let forged = format!("{UUID}_{}_bogus_#v2#{v2}", now_secs());
-    assert!(matches!(check_ip_token(&forged, &two_keys(), 1, ip), Err(TokenResult::InvalidHmac)));
+    assert!(matches!(
+        check_ip_token(&forged, &two_keys(), 1, ip),
+        Err(TokenResult::InvalidHmac)
+    ));
 }
 
 const SEED: &str = "topsecret";
 
 fn keys(k: &str) -> Vec<SecretKey> {
-    vec![SecretKey { key: k.to_string(), label: "test".to_string() }]
+    vec![SecretKey {
+        key: k.to_string(),
+        label: "test".to_string(),
+    }]
 }
 
 /// Wrap a bare v2 token in the control server's combined form: `<v1>_#v2#<bare>`.
@@ -252,7 +303,10 @@ fn v2_golden_token_crypto_valid_but_old() {
 fn combined_token_ignores_v1_prefix_and_uses_v2() {
     // a bogus v1 prefix is fine as long as the #v2# part is valid
     let ip = IpAddr::V4(Ipv4Addr::new(62, 1, 2, 3));
-    let tok = format!("garbage_not_a_real_v1_token_#v2#{}", v2_bare(SEED, ip, now_secs() as u32));
+    let tok = format!(
+        "garbage_not_a_real_v1_token_#v2#{}",
+        v2_bare(SEED, ip, now_secs() as u32)
+    );
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, Some(ip), false),
         TokenResult::Accepted { .. }
@@ -288,7 +342,9 @@ fn an_early_client_is_told_how_long_to_wait() {
     for (start_in, expected) in [(10, 9..=10), (0, 0..=0), (-30, 0..=0)] {
         let tok = make_v1(SEED, UUID, now_secs() + start_in);
         match validate_token(&tok, &keys(SEED), 0, None, false) {
-            TokenResult::Accepted { sleep_secs, .. } => assert!(expected.contains(&sleep_secs), "{start_in}: {sleep_secs}"),
+            TokenResult::Accepted { sleep_secs, .. } => {
+                assert!(expected.contains(&sleep_secs), "{start_in}: {sleep_secs}")
+            }
             other => panic!("{start_in}: {other:?}"),
         }
     }

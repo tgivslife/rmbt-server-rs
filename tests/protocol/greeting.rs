@@ -7,7 +7,7 @@ use rmbt_server::config::{Config, SecretKey};
 use rmbt_server::events::EventSink;
 use rmbt_server::protocol::greeting::run_greeting;
 
-use crate::support::client::{session, Client};
+use crate::support::client::{Client, session};
 use crate::support::net::Collector;
 use crate::support::{make_test_token, make_v1, now_secs};
 
@@ -21,10 +21,21 @@ fn accepted(uuid: &str, token_type: &'static str, label: &str) -> Outcome {
 }
 
 /// Run the greeting against a client that does what `talk` says.
-fn greet(over_websocket: bool, config: &Config, sink: Option<&EventSink>, talk: impl FnOnce(&mut Client)) -> Outcome {
+fn greet(
+    over_websocket: bool,
+    config: &Config,
+    sink: Option<&EventSink>,
+    talk: impl FnOnce(&mut Client),
+) -> Outcome {
     let keys = [
-        SecretKey { key: "old-secret".into(), label: "old".into() },
-        SecretKey { key: "new-secret".into(), label: "new".into() },
+        SecretKey {
+            key: "old-secret".into(),
+            label: "old".into(),
+        },
+        SecretKey {
+            key: "new-secret".into(),
+            label: "new".into(),
+        },
     ];
     let (mut client, mut stream) = session(over_websocket);
     thread::scope(|scope| {
@@ -72,23 +83,42 @@ fn a_valid_token_is_answered_with_the_chunk_sizes() {
 
 #[test]
 fn empty_lines_before_the_token_are_skipped() {
-    let got = greet(false, &Config::default(), None, say(&format!("\r\n\n  \nTOKEN {}", v1(0)), "OK\n"));
+    let got = greet(
+        false,
+        &Config::default(),
+        None,
+        say(&format!("\r\n\n  \nTOKEN {}", v1(0)), "OK\n"),
+    );
     assert_eq!(got, accepted(UUID, "v1", "new"));
 }
 
 #[test]
 fn an_early_client_waits_for_its_start_time() {
     let begin = Instant::now();
-    let got = greet(false, &Config::default(), None, say(&format!("TOKEN {}", v1(2)), "OK\n"));
+    let got = greet(
+        false,
+        &Config::default(),
+        None,
+        say(&format!("TOKEN {}", v1(2)), "OK\n"),
+    );
     assert_eq!(got, accepted(UUID, "v1", "new"));
     // The token counts in whole seconds, so the wait is one to two of them.
-    assert!(begin.elapsed() >= Duration::from_secs(1), "{:?}", begin.elapsed());
+    assert!(
+        begin.elapsed() >= Duration::from_secs(1),
+        "{:?}",
+        begin.elapsed()
+    );
 }
 
 #[test]
 fn a_refused_token_ends_the_session() {
     for over_websocket in [false, true] {
-        let got = greet(over_websocket, &Config::default(), None, say("TOKEN garbage", "ERR\n"));
+        let got = greet(
+            over_websocket,
+            &Config::default(),
+            None,
+            say("TOKEN garbage", "ERR\n"),
+        );
         assert_eq!(got, Err(ErrorKind::PermissionDenied));
     }
 }
@@ -109,33 +139,98 @@ fn quit_instead_of_a_token() {
 
 #[test]
 fn without_token_check_any_token_will_do() {
-    let config = Config { check_token: false, ..Config::default() };
-    assert_eq!(greet(false, &config, None, say("TOKEN some_thing", "OK\n")), accepted("some", "v1", ""));
-    assert_eq!(greet(false, &config, None, say("TOKEN some_#v2#thing", "OK\n")), accepted("some", "v2", ""));
+    let config = Config {
+        check_token: false,
+        ..Config::default()
+    };
+    assert_eq!(
+        greet(false, &config, None, say("TOKEN some_thing", "OK\n")),
+        accepted("some", "v1", "")
+    );
+    assert_eq!(
+        greet(false, &config, None, say("TOKEN some_#v2#thing", "OK\n")),
+        accepted("some", "v2", "")
+    );
 }
 
 #[test]
 fn auth_events_tell_the_result() {
     let checked = Config::default();
-    let unchecked = Config { check_token: false, ..Config::default() };
-    let v2_only = Config { v2_only: true, ..Config::default() };
+    let unchecked = Config {
+        check_token: false,
+        ..Config::default()
+    };
+    let v2_only = Config {
+        v2_only: true,
+        ..Config::default()
+    };
     let other_key = make_v1("other-secret", UUID, now_secs());
     for (config, token, answer, token_type, result) in [
-        (&checked, v1(0), "OK\n", "v1", r#""accepted","secret":"new""#),
+        (
+            &checked,
+            v1(0),
+            "OK\n",
+            "v1",
+            r#""accepted","secret":"new""#,
+        ),
         (&unchecked, v1(0), "OK\n", "v1", r#""not_checked""#),
-        (&checked, other_key, "ERR\n", "v1", r#""rejected","reason":"invalid_hmac""#),
-        (&checked, combined("192.0.2.1"), "ERR\n", "v2", r#""rejected","reason":"invalid_ip""#),
-        (&checked, v1(100), "ERR\n", "v1", r#""rejected","reason":"too_early""#),
-        (&checked, v1(-100), "ERR\n", "v1", r#""rejected","reason":"too_late""#),
-        (&checked, format!("{UUID}_x"), "ERR\n", "v1", r#""rejected","reason":"parse_error""#),
-        (&v2_only, v1(0), "ERR\n", "v1", r#""rejected","reason":"v2_required""#),
+        (
+            &checked,
+            other_key,
+            "ERR\n",
+            "v1",
+            r#""rejected","reason":"invalid_hmac""#,
+        ),
+        (
+            &checked,
+            combined("192.0.2.1"),
+            "ERR\n",
+            "v2",
+            r#""rejected","reason":"invalid_ip""#,
+        ),
+        (
+            &checked,
+            v1(100),
+            "ERR\n",
+            "v1",
+            r#""rejected","reason":"too_early""#,
+        ),
+        (
+            &checked,
+            v1(-100),
+            "ERR\n",
+            "v1",
+            r#""rejected","reason":"too_late""#,
+        ),
+        (
+            &checked,
+            format!("{UUID}_x"),
+            "ERR\n",
+            "v1",
+            r#""rejected","reason":"parse_error""#,
+        ),
+        (
+            &v2_only,
+            v1(0),
+            "ERR\n",
+            "v1",
+            r#""rejected","reason":"v2_required""#,
+        ),
     ] {
         let (sink, collector) = Collector::new();
-        let _ = greet(false, config, Some(&sink), say(&format!("TOKEN {token}"), answer));
+        let _ = greet(
+            false,
+            config,
+            Some(&sink),
+            say(&format!("TOKEN {token}"), answer),
+        );
         let expected = format!(
             r#" auth - {{"event":"auth","conn":1,"client":"127.0.0.*","uuid":"{UUID}","token":"{token_type}","result":{result}}}"#
         );
         let event = collector.next();
-        assert!(event.ends_with(&expected), "{event}\nexpected at the end: {expected}");
+        assert!(
+            event.ends_with(&expected),
+            "{event}\nexpected at the end: {expected}"
+        );
     }
 }

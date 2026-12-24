@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use rmbt_server::events::ConnStats;
 use rmbt_server::protocol::commands::run_commands;
 
-use crate::support::client::{session, Client};
+use crate::support::client::{Client, session};
 
 const ACCEPT: &str = "ACCEPT GETCHUNKS GETTIME PUT PUTNORESULT PING QUIT\n";
 
@@ -37,13 +37,20 @@ fn quit(c: &mut Client) {
 
 /// The nanoseconds in `TIME <ns>`.
 fn time(line: &str) -> u64 {
-    let ns = line.strip_prefix("TIME ").and_then(|l| l.strip_suffix('\n'));
-    ns.and_then(|ns| ns.parse().ok()).unwrap_or_else(|| panic!("not a TIME line: {line:?}"))
+    let ns = line
+        .strip_prefix("TIME ")
+        .and_then(|l| l.strip_suffix('\n'));
+    ns.and_then(|ns| ns.parse().ok())
+        .unwrap_or_else(|| panic!("not a TIME line: {line:?}"))
 }
 
 /// Time and bytes in `TIME <ns> BYTES <bytes>`, or `None` for the final `TIME <ns>`.
 fn report(line: &str) -> Option<(u64, u64)> {
-    let (ns, bytes) = line.trim_end().strip_prefix("TIME ").unwrap().split_once(" BYTES ")?;
+    let (ns, bytes) = line
+        .trim_end()
+        .strip_prefix("TIME ")
+        .unwrap()
+        .split_once(" BYTES ")?;
     Some((ns.parse().unwrap(), bytes.parse().unwrap()))
 }
 
@@ -90,7 +97,12 @@ fn ping() {
 fn getchunks_sends_that_many_chunks() {
     for over_websocket in [false, true] {
         let (result, stats) = run(over_websocket, |c| {
-            for (args, count, size) in [("1", 1, 4096), ("3", 3, 4096), ("2 10000", 2, 10_000), ("1 4194304", 1, 4_194_304)] {
+            for (args, count, size) in [
+                ("1", 1, 4096),
+                ("3", 3, 4096),
+                ("2 10000", 2, 10_000),
+                ("1 4194304", 1, 4_194_304),
+            ] {
                 command(c, &format!("GETCHUNKS {args}"));
                 assert_eq!(download(c, size).len(), count, "{args}");
                 c.send("OK");
@@ -99,7 +111,10 @@ fn getchunks_sends_that_many_chunks() {
             quit(c);
         });
         assert!(result.is_ok());
-        assert_eq!((stats.commands, stats.download_bytes), (4, 4 * 4096 + 20_000 + 4_194_304));
+        assert_eq!(
+            (stats.commands, stats.download_bytes),
+            (4, 4 * 4096 + 20_000 + 4_194_304)
+        );
     }
 }
 
@@ -112,7 +127,11 @@ fn gettime(over_websocket: bool) {
             received += 65_536;
         }
         received += 65_536;
-        assert!(begin.elapsed() >= Duration::from_secs(1), "{:?}", begin.elapsed());
+        assert!(
+            begin.elapsed() >= Duration::from_secs(1),
+            "{:?}",
+            begin.elapsed()
+        );
         c.send("OK");
         assert!(time(&c.line()) >= 1_000_000_000);
         quit(c);
@@ -166,7 +185,11 @@ fn every_chunk_carries_the_same_bytes() {
         command(c, "GETCHUNKS 3");
         let chunks = download(c, 4096);
         assert!(chunks[0].iter().any(|b| *b != chunks[0][0]));
-        assert!(chunks.iter().all(|chunk| chunk[..4095] == chunks[0][..4095]));
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk[..4095] == chunks[0][..4095])
+        );
         c.send("OK");
         time(&c.line());
         quit(c);
@@ -243,8 +266,19 @@ fn putnoresult_reports_only_the_end() {
 #[test]
 fn invalid_arguments_get_err_and_the_session_goes_on() {
     let refused = [
-        "GETCHUNKS", "GETCHUNKS 0", "GETCHUNKS 300001", "GETCHUNKS x", "GETCHUNKS 1 4095", "GETCHUNKS 1 4194305",
-        "GETTIME", "GETTIME 0", "GETTIME 31", "GETTIME -1", "GETTIME 1 x", "PUT 100", "PUTNORESULT x",
+        "GETCHUNKS",
+        "GETCHUNKS 0",
+        "GETCHUNKS 300001",
+        "GETCHUNKS x",
+        "GETCHUNKS 1 4095",
+        "GETCHUNKS 1 4194305",
+        "GETTIME",
+        "GETTIME 0",
+        "GETTIME 31",
+        "GETTIME -1",
+        "GETTIME 1 x",
+        "PUT 100",
+        "PUTNORESULT x",
     ];
     for over_websocket in [false, true] {
         let (result, stats) = run(over_websocket, |c| {
@@ -288,7 +322,10 @@ fn without_the_clients_ok_there_is_no_time() {
     });
     assert!(result.is_ok());
     // The download was sent and counts, the ping does not.
-    assert_eq!((stats.commands, stats.ping_count, stats.download_bytes), (2, 0, 4096));
+    assert_eq!(
+        (stats.commands, stats.ping_count, stats.download_bytes),
+        (2, 0, 4096)
+    );
 }
 
 #[test]

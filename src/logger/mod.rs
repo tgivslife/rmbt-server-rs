@@ -1,7 +1,7 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use std::io::Write;
 use log::LevelFilter;
+use std::io::Write;
 
 /// Initialise the global logger with the given level filter.
 ///
@@ -12,13 +12,7 @@ pub fn init(level: LevelFilter) -> anyhow::Result<()> {
         .filter_level(level)
         .format(|buf, record| {
             let ts = jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S%.3f");
-            writeln!(
-                buf,
-                "{} [{:<5}] {}",
-                ts,
-                record.level(),
-                record.args()
-            )
+            writeln!(buf, "{} [{:<5}] {}", ts, record.level(), record.args())
         })
         .try_init()
         .map_err(|e| anyhow::anyhow!("logger init failed: {e}"))

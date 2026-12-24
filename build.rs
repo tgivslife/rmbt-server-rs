@@ -30,7 +30,9 @@ fn main() {
 
     let version = version.strip_prefix('v').unwrap_or(&version);
 
-    let branch = env_override("RMBT_SERVER_BRANCH").or_else(git_branch).unwrap_or_default();
+    let branch = env_override("RMBT_SERVER_BRANCH")
+        .or_else(git_branch)
+        .unwrap_or_default();
 
     println!("cargo:rustc-env=RMBT_SERVER_VERSION={version}");
     println!("cargo:rustc-env=RMBT_SERVER_BRANCH={branch}");

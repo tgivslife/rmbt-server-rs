@@ -1,8 +1,8 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use rustls::ServerConfig;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// Load a TLS `ServerConfig` from PEM certificate and key files.
 ///
@@ -11,7 +11,11 @@ use rustls::pki_types::pem::PemObject;
 ///
 /// When `tls13_only` is set, the server offers only TLS 1.3; TLS 1.2 handshakes
 /// are refused. Otherwise both TLS 1.2 and 1.3 are accepted.
-pub fn build_tls_config(cert_path: &str, key_path: &str, tls13_only: bool) -> anyhow::Result<ServerConfig> {
+pub fn build_tls_config(
+    cert_path: &str,
+    key_path: &str,
+    tls13_only: bool,
+) -> anyhow::Result<ServerConfig> {
     // Load certificate chain.
     let cert_chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
         .map_err(|e| anyhow::anyhow!("cannot open cert file '{}': {}", cert_path, e))?

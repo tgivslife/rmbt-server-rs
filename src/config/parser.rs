@@ -2,8 +2,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use crate::config::{Config, SecretKey};
 use crate::config::constants::DEFAULT_TLS_PORT;
+use crate::config::{Config, SecretKey};
 
 // ─── Secret key file ─────────────────────────────────────────────────────────
 
@@ -29,9 +29,15 @@ pub fn read_secret_keys(path: &str) -> anyhow::Result<Vec<SecretKey>> {
             continue;
         }
         if let Some((key, label)) = line.split_once(' ') {
-            keys.push(SecretKey { key: key.to_string(), label: label.trim().to_string() });
+            keys.push(SecretKey {
+                key: key.to_string(),
+                label: label.trim().to_string(),
+            });
         } else {
-            keys.push(SecretKey { key: line.to_string(), label: String::new() });
+            keys.push(SecretKey {
+                key: line.to_string(),
+                label: String::new(),
+            });
         }
     }
     if keys.is_empty() {
@@ -45,7 +51,7 @@ pub fn read_secret_keys(path: &str) -> anyhow::Result<Vec<SecretKey>> {
 /// Fully-resolved configuration parsed from the command line: the runtime
 /// [`Config`] plus the listen addresses (which are not part of `Config`).
 pub struct Cli {
-    pub config:    Config,
+    pub config: Config,
     pub tcp_addrs: Vec<SocketAddr>,
     pub tls_addrs: Vec<SocketAddr>,
 }
@@ -61,24 +67,74 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-l" => { i += 1; if i < args.len() { tcp_addrs.push(parse_addr(&args[i])?); } }
-            "-L" => { i += 1; if i < args.len() { tls_addrs.push(parse_addr(&args[i])?); } }
-            "-c" => { i += 1; if i < args.len() { config.cert_path       = Some(args[i].clone()); } }
-            "-k" => { i += 1; if i < args.len() { config.key_path        = Some(args[i].clone()); } }
-            "--tls13-only" => { config.tls13_only = true; }
-            "--hsts" => { config.hsts = true; }
-            "-S" => { i += 1; if i < args.len() { config.secret_key_path = args[i].clone(); } }
-            "-t" => { i += 1; if i < args.len() { config.num_workers = args[i].parse()?; } }
-            "-log" => { i += 1; if i < args.len() { config.log_level = args[i].parse()?; } }
+            "-l" => {
+                i += 1;
+                if i < args.len() {
+                    tcp_addrs.push(parse_addr(&args[i])?);
+                }
+            }
+            "-L" => {
+                i += 1;
+                if i < args.len() {
+                    tls_addrs.push(parse_addr(&args[i])?);
+                }
+            }
+            "-c" => {
+                i += 1;
+                if i < args.len() {
+                    config.cert_path = Some(args[i].clone());
+                }
+            }
+            "-k" => {
+                i += 1;
+                if i < args.len() {
+                    config.key_path = Some(args[i].clone());
+                }
+            }
+            "--tls13-only" => {
+                config.tls13_only = true;
+            }
+            "--hsts" => {
+                config.hsts = true;
+            }
+            "-S" => {
+                i += 1;
+                if i < args.len() {
+                    config.secret_key_path = args[i].clone();
+                }
+            }
+            "-t" => {
+                i += 1;
+                if i < args.len() {
+                    config.num_workers = args[i].parse()?;
+                }
+            }
+            "-log" => {
+                i += 1;
+                if i < args.len() {
+                    config.log_level = args[i].parse()?;
+                }
+            }
             "-s" => {} // legacy: "start as server" — no-op, always server mode
-            "--no-token-check" => { config.check_token = false; }
-            "--v2-only" => { config.v2_only = true; }
+            "--no-token-check" => {
+                config.check_token = false;
+            }
+            "--v2-only" => {
+                config.v2_only = true;
+            }
             "--syslog" => {
                 i += 1;
-                if i < args.len() { config.syslog_target = Some(parse_syslog_target(&args[i])?); }
+                if i < args.len() {
+                    config.syslog_target = Some(parse_syslog_target(&args[i])?);
+                }
             }
-            "--log-full-ip" => { config.log_full_ip = true; }
-            "--help" | "-h" => { print_help(); return Ok(None); }
+            "--log-full-ip" => {
+                config.log_full_ip = true;
+            }
+            "--help" | "-h" => {
+                print_help();
+                return Ok(None);
+            }
             "-v" | "--version" => {
                 println!("rmbt-server {}", env!("RMBT_SERVER_VERSION"));
                 return Ok(None);
@@ -95,34 +151,42 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
     // TCP has no default — plain TCP must be explicitly requested with -l.
     // TLS defaults to both IPv6 (::) and IPv4 (0.0.0.0) on the default TLS port.
     if tls_addrs.is_empty() {
-        tls_addrs.push(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), DEFAULT_TLS_PORT));
-        tls_addrs.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_TLS_PORT));
+        tls_addrs.push(SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            DEFAULT_TLS_PORT,
+        ));
+        tls_addrs.push(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            DEFAULT_TLS_PORT,
+        ));
     }
 
-    Ok(Some(Cli { config, tcp_addrs, tls_addrs }))
+    Ok(Some(Cli {
+        config,
+        tcp_addrs,
+        tls_addrs,
+    }))
 }
 
 /// Parse a listen address: bare port, IPv4:port, [IPv6]:port.
 pub fn parse_addr(s: &str) -> anyhow::Result<SocketAddr> {
     let s = s.trim();
-    if let Ok(sa) = s.parse::<SocketAddr>() { return Ok(sa); }
+    if let Ok(sa) = s.parse::<SocketAddr>() {
+        return Ok(sa);
+    }
     // [IPv6]:port
-    if s.starts_with('[') {
-        if let Some(end) = s.rfind(']') {
-            if let Some(port_str) = s[end + 1..].strip_prefix(':') {
-                if let (Ok(ip), Ok(port)) =
-                    (s[1..end].parse::<Ipv6Addr>(), port_str.parse::<u16>())
-                {
-                    return Ok(SocketAddr::new(IpAddr::V6(ip), port));
-                }
-            }
-        }
+    if s.starts_with('[')
+        && let Some(end) = s.rfind(']')
+        && let Some(port_str) = s[end + 1..].strip_prefix(':')
+        && let (Ok(ip), Ok(port)) = (s[1..end].parse::<Ipv6Addr>(), port_str.parse::<u16>())
+    {
+        return Ok(SocketAddr::new(IpAddr::V6(ip), port));
     }
     // IPv4:port
-    if let Some((ip_s, port_s)) = s.split_once(':') {
-        if let (Ok(ip), Ok(port)) = (ip_s.parse::<Ipv4Addr>(), port_s.parse::<u16>()) {
-            return Ok(SocketAddr::new(IpAddr::V4(ip), port));
-        }
+    if let Some((ip_s, port_s)) = s.split_once(':')
+        && let (Ok(ip), Ok(port)) = (ip_s.parse::<Ipv4Addr>(), port_s.parse::<u16>())
+    {
+        return Ok(SocketAddr::new(IpAddr::V4(ip), port));
     }
     // bare port → 0.0.0.0:port
     if let Ok(port) = s.parse::<u16>() {
@@ -141,7 +205,10 @@ pub fn parse_syslog_target(s: &str) -> anyhow::Result<SocketAddr> {
     if let Ok(ip) = s.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, 514));
     }
-    Err(anyhow::anyhow!("invalid syslog target: '{}' (expected IP or IP:port)", s))
+    Err(anyhow::anyhow!(
+        "invalid syslog target: '{}' (expected IP or IP:port)",
+        s
+    ))
 }
 
 fn print_help() {

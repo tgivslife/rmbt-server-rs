@@ -8,7 +8,7 @@ mod transport;
 mod websocket_upgrade;
 
 pub use transport::Transport;
-pub use websocket_upgrade::{detect_and_upgrade, Upgrade};
+pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use tungstenite::{Message, WebSocket};
@@ -40,36 +40,53 @@ impl Stream {
                 // exhaust memory by sending a "line" that never contains a
                 // newline: `read_until` would otherwise buffer without limit.
                 let mut buf = Vec::new();
-                let n = br.by_ref()
+                let n = br
+                    .by_ref()
                     .take(MAX_LINE_LENGTH as u64 + 1)
                     .read_until(b'\n', &mut buf)?;
                 if n == 0 {
-                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed",
+                    ));
                 }
                 // Over the cap (with or without a terminating newline) → refuse.
                 if buf.len() > MAX_LINE_LENGTH {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
                 }
                 // strip trailing \n and \r\n
-                if buf.last() == Some(&b'\n') { buf.pop(); }
-                if buf.last() == Some(&b'\r') { buf.pop(); }
-                String::from_utf8(buf)
-                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in line"))
+                if buf.last() == Some(&b'\n') {
+                    buf.pop();
+                }
+                if buf.last() == Some(&b'\r') {
+                    buf.pop();
+                }
+                String::from_utf8(buf).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in line")
+                })
             }
             Stream::WebSocket(ws) => {
                 // WebSocket frames arrive complete; keep reading until we get a
                 // text or binary frame (skip control frames like Ping/Pong).
                 loop {
                     match ws.read() {
-                        Ok(Message::Text(t))   => return Ok(t.trim_end_matches('\n').trim_end_matches('\r').to_string()),
+                        Ok(Message::Text(t)) => {
+                            return Ok(t.trim_end_matches('\n').trim_end_matches('\r').to_string());
+                        }
                         Ok(Message::Binary(b)) => {
                             let mut s = String::from_utf8_lossy(&b).into_owned();
-                            if s.ends_with('\n') { s.pop(); }
-                            if s.ends_with('\r') { s.pop(); }
+                            if s.ends_with('\n') {
+                                s.pop();
+                            }
+                            if s.ends_with('\r') {
+                                s.pop();
+                            }
                             return Ok(s);
                         }
-                        Ok(Message::Close(_))  => return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close")),
-                        Ok(_)                  => continue, // ping/pong/continuation
+                        Ok(Message::Close(_)) => {
+                            return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
+                        }
+                        Ok(_) => continue, // ping/pong/continuation
                         Err(tungstenite::Error::Io(e)) => return Err(e),
                         Err(e) => return Err(io::Error::other(e.to_string())),
                     }
@@ -123,7 +140,9 @@ impl Stream {
                             buf[filled..filled + n].copy_from_slice(&b[..n]);
                             filled += n;
                         }
-                        Ok(Message::Close(_)) => return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close")),
+                        Ok(Message::Close(_)) => {
+                            return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
+                        }
                         Ok(_) => continue,
                         Err(tungstenite::Error::Io(e)) => return Err(e),
                         Err(e) => return Err(io::Error::other(e.to_string())),
@@ -139,33 +158,31 @@ impl Stream {
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Stream::Raw(br) => br.read(buf),
-            Stream::WebSocket(ws) => {
-                loop {
-                    match ws.read() {
-                        Ok(Message::Binary(b)) => {
-                            let n = b.len().min(buf.len());
-                            buf[..n].copy_from_slice(&b[..n]);
-                            return Ok(n);
-                        }
-                        Ok(Message::Text(t)) => {
-                            let bytes = t.as_bytes();
-                            let n = bytes.len().min(buf.len());
-                            buf[..n].copy_from_slice(&bytes[..n]);
-                            return Ok(n);
-                        }
-                        Ok(Message::Close(_)) => return Ok(0),
-                        Ok(_) => continue,
-                        Err(tungstenite::Error::Io(e)) => return Err(e),
-                        Err(e) => return Err(io::Error::other(e.to_string())),
+            Stream::WebSocket(ws) => loop {
+                match ws.read() {
+                    Ok(Message::Binary(b)) => {
+                        let n = b.len().min(buf.len());
+                        buf[..n].copy_from_slice(&b[..n]);
+                        return Ok(n);
                     }
+                    Ok(Message::Text(t)) => {
+                        let bytes = t.as_bytes();
+                        let n = bytes.len().min(buf.len());
+                        buf[..n].copy_from_slice(&bytes[..n]);
+                        return Ok(n);
+                    }
+                    Ok(Message::Close(_)) => return Ok(0),
+                    Ok(_) => continue,
+                    Err(tungstenite::Error::Io(e)) => return Err(e),
+                    Err(e) => return Err(io::Error::other(e.to_string())),
                 }
-            }
+            },
         }
     }
 
     pub fn kind_name(&self) -> &'static str {
         match self {
-            Stream::Raw(_)       => "raw",
+            Stream::Raw(_) => "raw",
             Stream::WebSocket(_) => "websocket",
         }
     }
@@ -173,7 +190,7 @@ impl Stream {
     /// Peer address, if available.
     pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
         let transport = match self {
-            Stream::Raw(br)       => br.get_ref(),
+            Stream::Raw(br) => br.get_ref(),
             Stream::WebSocket(ws) => ws.get_ref(),
         };
         transport.peer_addr()

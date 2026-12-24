@@ -1,10 +1,10 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use std::io::{self, BufReader, Read, Write};
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use sha1::{Sha1, Digest};
-use tungstenite::WebSocket;
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use log::debug;
+use sha1::{Digest, Sha1};
+use std::io::{self, BufReader, Read, Write};
+use tungstenite::WebSocket;
 
 use super::{Stream, Transport};
 use crate::config::SecretKey;
@@ -54,7 +54,10 @@ pub fn detect_and_upgrade(
             break;
         }
         if buf.len() > 8192 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "HTTP request too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP request too large",
+            ));
         }
     }
 
@@ -82,7 +85,10 @@ pub fn detect_and_upgrade(
         );
         let _ = transport.write_all(resp.as_bytes());
         let _ = transport.flush();
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected HTTP GET"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected HTTP GET",
+        ));
     }
 
     let req_lower = req.to_ascii_lowercase();
@@ -105,8 +111,8 @@ pub fn detect_and_upgrade(
         // Send 426 so the client gets a clean HTTP response instead of a
         // dangling TLS connection, then close.
         let version = crate::config::constants::GREETING.trim(); // e.g. "RMBTv1.7.0"
-        let body    = format!("RMBT measurement server - {version}");
-        let resp    = format!(
+        let body = format!("RMBT measurement server - {version}");
+        let resp = format!(
             "HTTP/1.1 426 Upgrade Required\r\n\
              Connection: close\r\n\
              Upgrade: RMBT, websocket\r\n\

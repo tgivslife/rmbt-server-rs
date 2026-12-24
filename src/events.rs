@@ -160,7 +160,11 @@ impl EventSink {
         label: Option<&str>,
         reason: Option<&str>,
     ) {
-        let sev = if result == "rejected" { SEV_NOTICE } else { SEV_INFO };
+        let sev = if result == "rejected" {
+            SEV_NOTICE
+        } else {
+            SEV_INFO
+        };
         let mut j = Json::new()
             .str("event", "auth")
             .int("conn", conn_id as i64)

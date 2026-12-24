@@ -17,8 +17,15 @@ fn matches_path() {
 fn body_is_json_with_the_build_version() {
     let v: serde_json::Value = serde_json::from_str(&body()).unwrap();
     let s = v["version"].as_str().unwrap();
-    assert!(s.starts_with(&format!("v{}", env!("RMBT_SERVER_VERSION"))), "{s}");
-    assert_eq!(s.ends_with(')'), !env!("RMBT_SERVER_BRANCH").is_empty(), "{s}");
+    assert!(
+        s.starts_with(&format!("v{}", env!("RMBT_SERVER_VERSION"))),
+        "{s}"
+    );
+    assert_eq!(
+        s.ends_with(')'),
+        !env!("RMBT_SERVER_BRANCH").is_empty(),
+        "{s}"
+    );
     assert_eq!(v.as_object().unwrap().len(), 1);
 }
 
@@ -41,13 +48,20 @@ fn get_is_answered_with_the_version() {
 #[test]
 fn other_methods_are_refused() {
     let (response, served) = serve("DELETE /version HTTP/1.1\r\n\r\n", false, &[]);
-    assert_eq!(response, "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: GET\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!(
+        response,
+        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: GET\r\nContent-Length: 0\r\n\r\n"
+    );
     assert_eq!(served.unwrap(), "DELETE /version -> 405");
 }
 
 #[test]
 fn browsers_may_call_it_from_another_site() {
-    let (response, _) = serve("GET /version?a=b HTTP/1.1\r\norigin: https://example.com\r\n\r\n", true, &[]);
+    let (response, _) = serve(
+        "GET /version?a=b HTTP/1.1\r\norigin: https://example.com\r\n\r\n",
+        true,
+        &[],
+    );
     let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\
                 Strict-Transport-Security: max-age=31536000\r\nAccess-Control-Allow-Origin: *\r\n";
     assert!(response.starts_with(head), "{response}");

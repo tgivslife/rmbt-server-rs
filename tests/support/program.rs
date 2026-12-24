@@ -5,7 +5,7 @@ use std::net::{SocketAddr, TcpListener};
 #[cfg(unix)]
 use std::process::ExitStatus;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,10 @@ pub fn run(args: &[&str]) -> Output {
 
 /// A local address that is free at the moment.
 pub fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
 }
 
 /// The running program; it is stopped at the end of the test.
@@ -54,7 +57,16 @@ impl Program {
         let cert = TestCert::new();
         let keys = TempFile::new("old-secret old\nnew-secret new\n");
         let mut child = Command::new(PROGRAM)
-            .args(["-l", &tcp.to_string(), "-L", &tls.to_string(), "-c", cert.cert.path(), "-k", cert.key.path()])
+            .args([
+                "-l",
+                &tcp.to_string(),
+                "-L",
+                &tls.to_string(),
+                "-c",
+                cert.cert.path(),
+                "-k",
+                cert.key.path(),
+            ])
             .args(["-S", keys.path(), "-t", "4", "-log", "debug"])
             .args(extra)
             .stdout(Stdio::null())
@@ -63,15 +75,31 @@ impl Program {
             .unwrap();
         let stderr = BufReader::new(child.stderr.take().unwrap());
         let (sender, lines) = channel();
-        thread::spawn(move || stderr.lines().map_while(Result::ok).all(|line| sender.send(line).is_ok()));
-        Self { tcp, tls, cert, child, lines, log: Vec::new(), _keys: keys }
+        thread::spawn(move || {
+            stderr
+                .lines()
+                .map_while(Result::ok)
+                .all(|line| sender.send(line).is_ok())
+        });
+        Self {
+            tcp,
+            tls,
+            cert,
+            child,
+            lines,
+            log: Vec::new(),
+            _keys: keys,
+        }
     }
 
     /// True once the log has a line with `text`; false if none comes within five seconds.
     pub fn logged(&mut self, text: &str) -> bool {
         let until = Instant::now() + Duration::from_secs(5);
         while !self.log.iter().any(|line| line.contains(text)) {
-            match self.lines.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            match self
+                .lines
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
                 Ok(line) => self.log.push(line),
                 Err(_) => return false,
             }
@@ -83,7 +111,13 @@ impl Program {
     #[cfg(unix)]
     pub fn signal(&mut self, name: &str) -> ExitStatus {
         let kill = format!("kill -{name} {}", self.child.id());
-        assert!(Command::new("sh").args(["-c", &kill]).status().unwrap().success());
+        assert!(
+            Command::new("sh")
+                .args(["-c", &kill])
+                .status()
+                .unwrap()
+                .success()
+        );
         let until = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {

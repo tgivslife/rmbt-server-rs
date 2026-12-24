@@ -2,10 +2,14 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use log::LevelFilter;
-use rmbt_server::config::parser::{parse_addr, parse_cli, parse_syslog_target, read_secret_keys, Cli};
+use rmbt_server::config::parser::{
+    Cli, parse_addr, parse_cli, parse_syslog_target, read_secret_keys,
+};
 
 fn cli(args: &[&str]) -> Cli {
-    try_cli(args).unwrap().expect("should not stop after printing")
+    try_cli(args)
+        .unwrap()
+        .expect("should not stop after printing")
 }
 
 fn try_cli(args: &[&str]) -> anyhow::Result<Option<Cli>> {
@@ -21,7 +25,8 @@ struct KeyFile(PathBuf);
 
 impl KeyFile {
     fn new(name: &str, content: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("rmbt-server-{}-{name}.key", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("rmbt-server-{}-{name}.key", std::process::id()));
         std::fs::write(&path, content).unwrap();
         Self(path)
     }
@@ -50,15 +55,38 @@ fn without_options_only_the_default_tls_addresses_are_set() {
     assert_eq!(c.config.log_level, LevelFilter::Off);
     assert!(c.config.check_token);
     assert!(!c.config.v2_only && !c.config.tls13_only && !c.config.hsts && !c.config.log_full_ip);
-    assert!(c.config.cert_path.is_none() && c.config.key_path.is_none() && c.config.syslog_target.is_none());
+    assert!(
+        c.config.cert_path.is_none()
+            && c.config.key_path.is_none()
+            && c.config.syslog_target.is_none()
+    );
 }
 
 #[test]
 fn every_option_reaches_the_config() {
     let c = cli(&[
-        "-s", "-l", "8080", "-L", "[::1]:8443", "-c", "cert.pem", "-k", "key.pem", "--tls13-only",
-        "--hsts", "-S", "my.key", "-t", "16", "--no-token-check", "--v2-only", "-log", "debug",
-        "--syslog", "192.0.2.1", "--log-full-ip",
+        "-s",
+        "-l",
+        "8080",
+        "-L",
+        "[::1]:8443",
+        "-c",
+        "cert.pem",
+        "-k",
+        "key.pem",
+        "--tls13-only",
+        "--hsts",
+        "-S",
+        "my.key",
+        "-t",
+        "16",
+        "--no-token-check",
+        "--v2-only",
+        "-log",
+        "debug",
+        "--syslog",
+        "192.0.2.1",
+        "--log-full-ip",
     ]);
     assert_eq!(c.tcp_addrs, addrs(&["0.0.0.0:8080"]));
     assert_eq!(c.config.cert_path.as_deref(), Some("cert.pem"));
@@ -66,14 +94,26 @@ fn every_option_reaches_the_config() {
     assert_eq!(c.config.secret_key_path, "my.key");
     assert_eq!(c.config.num_workers, 16);
     assert_eq!(c.config.log_level, LevelFilter::Debug);
-    assert_eq!(c.config.syslog_target, Some("192.0.2.1:514".parse().unwrap()));
+    assert_eq!(
+        c.config.syslog_target,
+        Some("192.0.2.1:514".parse().unwrap())
+    );
     assert!(!c.config.check_token);
     assert!(c.config.v2_only && c.config.tls13_only && c.config.hsts && c.config.log_full_ip);
 }
 
 #[test]
 fn listen_addresses_add_up_and_replace_the_tls_default() {
-    let c = cli(&["-l", "80", "-l", "[::1]:81", "-L", "8443", "-L", "127.0.0.1:9443"]);
+    let c = cli(&[
+        "-l",
+        "80",
+        "-l",
+        "[::1]:81",
+        "-L",
+        "8443",
+        "-L",
+        "127.0.0.1:9443",
+    ]);
     assert_eq!(c.tcp_addrs, addrs(&["0.0.0.0:80", "[::1]:81"]));
     assert_eq!(c.tls_addrs, addrs(&["0.0.0.0:8443", "127.0.0.1:9443"]));
 }
@@ -87,7 +127,14 @@ fn help_and_version_stop_after_printing() {
 
 #[test]
 fn invalid_values_are_errors() {
-    for args in [["-l", "nope"], ["-L", "1.2.3.4"], ["-t", "many"], ["-t", "-1"], ["-log", "loud"], ["--syslog", "host"]] {
+    for args in [
+        ["-l", "nope"],
+        ["-L", "1.2.3.4"],
+        ["-t", "many"],
+        ["-t", "-1"],
+        ["-log", "loud"],
+        ["--syslog", "host"],
+    ] {
         assert!(try_cli(&args).is_err(), "{args:?}");
     }
 }
@@ -114,9 +161,22 @@ fn listen_address_forms() {
         ("[::]:443", "[::]:443"),
         ("[2001:db8::1]:5000", "[2001:db8::1]:5000"),
     ] {
-        assert_eq!(parse_addr(given).unwrap(), expected.parse().unwrap(), "{given}");
+        assert_eq!(
+            parse_addr(given).unwrap(),
+            expected.parse().unwrap(),
+            "{given}"
+        );
     }
-    for bad in ["", "65536", "1.2.3.4", "::1", "[::1]", "[::1]443", "localhost:443", "1.2.3.4:x"] {
+    for bad in [
+        "",
+        "65536",
+        "1.2.3.4",
+        "::1",
+        "[::1]",
+        "[::1]443",
+        "localhost:443",
+        "1.2.3.4:x",
+    ] {
         assert!(parse_addr(bad).is_err(), "{bad:?}");
     }
 }
@@ -129,7 +189,11 @@ fn syslog_port_defaults_to_514() {
         ("2001:db8::1", "[2001:db8::1]:514"),
         ("[2001:db8::1]:1514", "[2001:db8::1]:1514"),
     ] {
-        assert_eq!(parse_syslog_target(given).unwrap(), expected.parse().unwrap(), "{given}");
+        assert_eq!(
+            parse_syslog_target(given).unwrap(),
+            expected.parse().unwrap(),
+            "{given}"
+        );
     }
     for bad in ["", "514", "collector.example", "192.0.2.1:"] {
         assert!(parse_syslog_target(bad).is_err(), "{bad:?}");
@@ -140,11 +204,18 @@ fn syslog_port_defaults_to_514() {
 
 #[test]
 fn keys_keep_their_order_and_label() {
-    let f = KeyFile::new("labels", "firstkey production\n  secondkey   old server  \r\nthirdkey\n");
+    let f = KeyFile::new(
+        "labels",
+        "firstkey production\n  secondkey   old server  \r\nthirdkey\n",
+    );
     let pair = |k: &str, l: &str| (k.to_string(), l.to_string());
     assert_eq!(
         f.read().unwrap(),
-        [pair("firstkey", "production"), pair("secondkey", "old server"), pair("thirdkey", "")]
+        [
+            pair("firstkey", "production"),
+            pair("secondkey", "old server"),
+            pair("thirdkey", "")
+        ]
     );
 }
 
@@ -157,7 +228,17 @@ fn comments_and_short_lines_are_skipped() {
 #[test]
 fn a_file_without_keys_or_no_file_is_an_error() {
     let f = KeyFile::new("empty", "# only a comment\nabc\n");
-    assert!(f.read().unwrap_err().to_string().starts_with("no valid keys found in"));
-    let missing = read_secret_keys("does/not/exist.key").unwrap_err().to_string();
-    assert!(missing.starts_with("cannot open secret key file 'does/not/exist.key': "), "{missing}");
+    assert!(
+        f.read()
+            .unwrap_err()
+            .to_string()
+            .starts_with("no valid keys found in")
+    );
+    let missing = read_secret_keys("does/not/exist.key")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missing.starts_with("cannot open secret key file 'does/not/exist.key': "),
+        "{missing}"
+    );
 }

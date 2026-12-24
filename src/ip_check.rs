@@ -1,14 +1,14 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use std::io::{self, Read, Write};
-use std::net::IpAddr;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha2::Sha256;
+use std::io::{self, Read, Write};
+use std::net::IpAddr;
 
 use crate::config::SecretKey;
-use crate::protocol::token::{check_ip_token, TokenResult};
+use crate::protocol::token::{TokenResult, check_ip_token};
 use crate::stream::Transport;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -52,7 +52,9 @@ pub fn handle(
     let mut origin = false;
     let mut request_headers = "";
     for line in lines {
-        let Some((name, value)) = line.split_once(':') else { continue };
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
         let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
             "content-length" => {
@@ -60,15 +62,19 @@ pub fn handle(
                     io::Error::new(io::ErrorKind::InvalidData, "bad Content-Length")
                 })?;
             }
-            "content-type"      => content_type = value,
+            "content-type" => content_type = value,
             "transfer-encoding" => chunked = value.to_ascii_lowercase().contains("chunked"),
-            "origin"            => origin = true,
+            "origin" => origin = true,
             "access-control-request-headers" => request_headers = value,
             _ => {}
         }
     }
     // Browsers (e.g. the web client) call /ip cross-origin.
-    let cors = if origin { "Access-Control-Allow-Origin: *\r\n" } else { "" };
+    let cors = if origin {
+        "Access-Control-Allow-Origin: *\r\n"
+    } else {
+        ""
+    };
 
     // Detail for the log line, e.g. "is_ipv4, key 'x', matching_ip=true, signed".
     let mut note = None;
@@ -81,26 +87,44 @@ pub fn handle(
             );
             ("200 OK", extra, String::new())
         }
-        "POST" if chunked => ("411 Length Required", String::new(), error_body("Content-Length required")),
+        "POST" if chunked => (
+            "411 Length Required",
+            String::new(),
+            error_body("Content-Length required"),
+        ),
         "POST" if content_length > MAX_BODY => {
             // Discard (a bounded amount of) the unread body: closing a socket
             // with pending input makes the OS send an RST, which can destroy
             // the response before the client reads it.
-            io::copy(&mut Read::take(&mut *client, content_length.min(MAX_DRAIN)), &mut io::sink())?;
-            ("413 Content Too Large", String::new(), error_body("request body too large"))
+            io::copy(
+                &mut Read::take(&mut *client, content_length.min(MAX_DRAIN)),
+                &mut io::sink(),
+            )?;
+            (
+                "413 Content Too Large",
+                String::new(),
+                error_body("request body too large"),
+            )
         }
         "POST" => {
             let mut buf = Vec::with_capacity(content_length as usize);
             Read::take(&mut *client, content_length).read_to_end(&mut buf)?;
             if (buf.len() as u64) < content_length {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request body truncated"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "request body truncated",
+                ));
             }
-            let public = client.peer_addr()
+            let public = client
+                .peer_addr()
                 .ok_or_else(|| io::Error::other("peer address unavailable"))?
                 .ip();
             if !is_json(content_type) {
-                ("415 Unsupported Media Type", "Accept: application/json\r\n".into(),
-                 error_body("Content-Type must be application/json"))
+                (
+                    "415 Unsupported Media Type",
+                    "Accept: application/json\r\n".into(),
+                    error_body("Content-Type must be application/json"),
+                )
             } else {
                 match ip_response(&buf, public, keys, conn_id) {
                     Ok(answer) => {
@@ -111,10 +135,18 @@ pub fn handle(
                 }
             }
         }
-        _ => ("405 Method Not Allowed", "Allow: POST, OPTIONS\r\n".into(), String::new()),
+        _ => (
+            "405 Method Not Allowed",
+            "Allow: POST, OPTIONS\r\n".into(),
+            String::new(),
+        ),
     };
 
-    let content_type = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
+    let content_type = if body.is_empty() {
+        ""
+    } else {
+        "Content-Type: application/json\r\n"
+    };
     let resp = format!(
         "HTTP/1.1 {status}\r\n\
          Connection: close\r\n\
@@ -131,7 +163,7 @@ pub fn handle(
     let code = &status[..3];
     Ok(match note {
         Some(note) => format!("{method} /ip -> {code} ({note})"),
-        None       => format!("{method} /ip -> {code}"),
+        None => format!("{method} /ip -> {code}"),
     })
 }
 
@@ -180,17 +212,22 @@ pub fn ip_response(
     }
     let req: Value = serde_json::from_slice(body)
         .map_err(|e| bad_request(format!("Invalid request format: {e}")))?;
-    let obj = req.as_object()
+    let obj = req
+        .as_object()
         .ok_or_else(|| bad_request("Invalid request format: expected a JSON object"))?;
 
     // Like the control server (Jackson): null/missing/blank means "unknown",
     // scalars are coerced to strings, anything else is rejected.
     let local = match obj.get("client_ip_local") {
-        None | Some(Value::Null)                     => None,
+        None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.trim().is_empty() => None,
-        Some(Value::String(s))                       => Some(s.clone()),
+        Some(Value::String(s)) => Some(s.clone()),
         Some(v @ (Value::Number(_) | Value::Bool(_))) => Some(v.to_string()),
-        Some(_) => return Err(bad_request("Invalid request format: client_ip_local must be a string")),
+        Some(_) => {
+            return Err(bad_request(
+                "Invalid request format: client_ip_local must be a string",
+            ));
+        }
     };
     // IPv4-mapped IPv6 addresses (as seen on dual-stack listeners) count as IPv4.
     let local = local
@@ -200,8 +237,12 @@ pub fn ip_response(
 
     let token = match obj.get("token") {
         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-        None | Some(Value::Null | Value::String(_))   => None,
-        Some(_) => return Err(bad_request("Invalid request format: token must be a string")),
+        None | Some(Value::Null | Value::String(_)) => None,
+        Some(_) => {
+            return Err(bad_request(
+                "Invalid request format: token must be a string",
+            ));
+        }
     };
 
     let public = public.to_canonical();
@@ -216,15 +257,22 @@ pub fn ip_response(
             let checked = check_ip_token(token, keys, conn_id, public)
                 .map_err(|rejected| ("403 Forbidden", token_error(&rejected)))?;
             // The v1 token starts with the open test UUID (without the "O" prefix).
-            let uuid = parse_uuid(&checked.open_test_uuid)
-                .ok_or_else(|| ("403 Forbidden", "invalid token: malformed open test UUID".to_string()))?;
+            let uuid = parse_uuid(&checked.open_test_uuid).ok_or_else(|| {
+                (
+                    "403 Forbidden",
+                    "invalid token: malformed open test UUID".to_string(),
+                )
+            })?;
             let signature = ip_signature(checked.key.key.as_bytes(), public, &uuid);
             json.push_str(&format!(
                 r#","matching_ip":{},"signature":"{}""#,
                 checked.matching_ip,
                 B64.encode(signature),
             ));
-            note.push_str(&format!(", key '{}', matching_ip={}, signed", checked.key.label, checked.matching_ip));
+            note.push_str(&format!(
+                ", key '{}', matching_ip={}, signed",
+                checked.key.label, checked.matching_ip
+            ));
         }
     }
     json.push('}');
@@ -235,7 +283,9 @@ pub fn ip_response(
 /// Message for a token the `/ip` check refuses.
 fn token_error(rejected: &TokenResult) -> String {
     match rejected {
-        TokenResult::TooEarly { reason } | TokenResult::TooLate { reason } => format!("invalid token: {reason}"),
+        TokenResult::TooEarly { reason } | TokenResult::TooLate { reason } => {
+            format!("invalid token: {reason}")
+        }
         TokenResult::ParseError => "invalid token: malformed".into(),
         _ => "invalid token".into(),
     }
@@ -277,7 +327,7 @@ fn parse_uuid(s: &str) -> Option<[u8; 16]> {
 /// `HelperFunctions.getNatType`.
 fn nat_type(local: Option<IpAddr>, public: IpAddr) -> String {
     let version = |ip: &IpAddr| if ip.is_ipv4() { "ipv4" } else { "ipv6" };
-    let scope   = |ip: &IpAddr| if is_ip_local(ip) { "local" } else { "public" };
+    let scope = |ip: &IpAddr| if is_ip_local(ip) { "local" } else { "public" };
 
     let Some(local) = local else {
         return format!("is_{}", version(&public));
@@ -285,9 +335,19 @@ fn nat_type(local: Option<IpAddr>, public: IpAddr) -> String {
     if local == public {
         format!("no_nat_{}", version(&public))
     } else if local.is_ipv4() == public.is_ipv4() {
-        format!("nat_{}_to_{}_{}", scope(&local), scope(&public), version(&public))
+        format!(
+            "nat_{}_to_{}_{}",
+            scope(&local),
+            scope(&public),
+            version(&public)
+        )
     } else {
-        format!("nat_{}_to_{}_{}", version(&local), scope(&public), version(&public))
+        format!(
+            "nat_{}_to_{}_{}",
+            version(&local),
+            scope(&public),
+            version(&public)
+        )
     }
 }
 

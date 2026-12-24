@@ -1,11 +1,11 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+use log::{debug, error, info};
 use std::io;
 use std::time::Instant;
-use log::{debug, info, error};
 
 use crate::config::constants::{
-    CHUNK_SIZE, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, MAX_CHUNKS, MAX_SECONDS, RANDOM_CHUNK,
+    CHUNK_SIZE, MAX_CHUNK_SIZE, MAX_CHUNKS, MAX_SECONDS, MIN_CHUNK_SIZE, RANDOM_CHUNK,
 };
 use crate::events::ConnStats;
 use crate::stream::Stream;
@@ -36,17 +36,64 @@ pub fn run_commands(
 
         // Split into at most 3 fields: command, arg1, arg2
         let mut parts = line.splitn(3, ' ');
-        let cmd  = parts.next().unwrap_or("");
+        let cmd = parts.next().unwrap_or("");
         let arg1 = parts.next().unwrap_or("").trim();
         let arg2 = parts.next().unwrap_or("").trim();
 
         match cmd {
-            "GETTIME"     => { stats.commands += 1; handle_gettime(stream, conn_id, arg1, arg2, &mut chunk_size, max_chunk_size, stats)?; }
-            "GETCHUNKS"   => { stats.commands += 1; handle_getchunks(stream, conn_id, arg1, arg2, &mut chunk_size, max_chunk_size, stats)?; }
-            "PUT"         => { stats.commands += 1; handle_put(stream, conn_id, arg1, &mut chunk_size, max_chunk_size, true, stats)?; }
-            "PUTNORESULT" => { stats.commands += 1; handle_put(stream, conn_id, arg1, &mut chunk_size, max_chunk_size, false, stats)?; }
-            "PING"        => { stats.commands += 1; handle_ping(stream, conn_id, stats)?; }
-            "QUIT"        => {
+            "GETTIME" => {
+                stats.commands += 1;
+                handle_gettime(
+                    stream,
+                    conn_id,
+                    arg1,
+                    arg2,
+                    &mut chunk_size,
+                    max_chunk_size,
+                    stats,
+                )?;
+            }
+            "GETCHUNKS" => {
+                stats.commands += 1;
+                handle_getchunks(
+                    stream,
+                    conn_id,
+                    arg1,
+                    arg2,
+                    &mut chunk_size,
+                    max_chunk_size,
+                    stats,
+                )?;
+            }
+            "PUT" => {
+                stats.commands += 1;
+                handle_put(
+                    stream,
+                    conn_id,
+                    arg1,
+                    &mut chunk_size,
+                    max_chunk_size,
+                    true,
+                    stats,
+                )?;
+            }
+            "PUTNORESULT" => {
+                stats.commands += 1;
+                handle_put(
+                    stream,
+                    conn_id,
+                    arg1,
+                    &mut chunk_size,
+                    max_chunk_size,
+                    false,
+                    stats,
+                )?;
+            }
+            "PING" => {
+                stats.commands += 1;
+                handle_ping(stream, conn_id, stats)?;
+            }
+            "QUIT" => {
                 stream.write_line("BYE\n")?;
                 info!("[conn {}] QUIT received; uuid={}", conn_id, uuid);
                 return Ok(());
@@ -87,11 +134,14 @@ fn handle_gettime(
 
     let seconds: u32 = match arg_secs.parse() {
         Ok(s) if s > 0 && s <= MAX_SECONDS => s,
-        _ => { stream.write_line("ERR\n")?; return Ok(()); }
+        _ => {
+            stream.write_line("ERR\n")?;
+            return Ok(());
+        }
     };
 
     let max_ns = seconds as u128 * 1_000_000_000;
-    let start  = Instant::now();
+    let start = Instant::now();
 
     // Pre-allocate once from the shared random buffer; mutate the terminal
     // byte in-place on each iteration instead of re-allocating a new Vec.
@@ -100,11 +150,13 @@ fn handle_gettime(
 
     loop {
         let elapsed_ns = start.elapsed().as_nanos();
-        let terminal   = elapsed_ns >= max_ns;
+        let terminal = elapsed_ns >= max_ns;
         *buf.last_mut().unwrap() = if terminal { 0xFF } else { 0x00 };
         stream.write_all(&buf)?;
         bytes_sent += *chunk_size as u64;
-        if terminal { break; }
+        if terminal {
+            break;
+        }
     }
     // Record server-side download throughput (send duration, before the client ACK).
     stats.add_download(bytes_sent, start.elapsed().as_nanos());
@@ -148,7 +200,10 @@ fn handle_getchunks(
 
     let count: u32 = match arg_count.parse() {
         Ok(n) if n > 0 && n <= MAX_CHUNKS => n,
-        _ => { stream.write_line("ERR\n")?; return Ok(()); }
+        _ => {
+            stream.write_line("ERR\n")?;
+            return Ok(());
+        }
     };
 
     let start = Instant::now();
@@ -159,7 +214,10 @@ fn handle_getchunks(
         *buf.last_mut().unwrap() = if terminal { 0xFF } else { 0x00 };
         stream.write_all(&buf)?;
     }
-    stats.add_download(count as u64 * *chunk_size as u64, start.elapsed().as_nanos());
+    stats.add_download(
+        count as u64 * *chunk_size as u64,
+        start.elapsed().as_nanos(),
+    );
 
     let ack = stream.read_line()?;
     if ack.trim() != "OK" {
@@ -200,9 +258,9 @@ fn handle_put(
 
     stream.write_line("OK\n")?;
 
-    let start              = Instant::now();
-    let mut total_bytes    = 0u64;
-    let mut buf            = vec![0u8; *chunk_size];
+    let start = Instant::now();
+    let mut total_bytes = 0u64;
+    let mut buf = vec![0u8; *chunk_size];
     let mut last_report_ns = i128::MIN; // -1 equivalent (never reported yet)
 
     loop {

@@ -12,7 +12,9 @@ fn ipv4_drops_last_octet() {
 
 #[test]
 fn ipv6_keeps_only_first_48_bits() {
-    let addr: SocketAddr = "[2001:db8:85a3:8d3:1319:8a2e:370:7348]:443".parse().unwrap();
+    let addr: SocketAddr = "[2001:db8:85a3:8d3:1319:8a2e:370:7348]:443"
+        .parse()
+        .unwrap();
     assert_eq!(anonymise_addr(&addr), "2001:db8:85a3:*");
 }
 

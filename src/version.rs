@@ -34,8 +34,15 @@ pub fn handle(client: &mut Transport, head: &str, hsts: &str) -> io::Result<Stri
     let mut lines = head.split("\r\n");
     let method = lines.next().unwrap_or("").split(' ').next().unwrap_or("");
     // Browsers may call it cross-origin; a plain GET needs no preflight.
-    let origin = lines.any(|l| l.split_once(':').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("origin")));
-    let cors = if origin { "Access-Control-Allow-Origin: *\r\n" } else { "" };
+    let origin = lines.any(|l| {
+        l.split_once(':')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("origin"))
+    });
+    let cors = if origin {
+        "Access-Control-Allow-Origin: *\r\n"
+    } else {
+        ""
+    };
 
     let (status, extra, body) = match method {
         "GET" => ("200 OK", "Content-Type: application/json\r\n", body()),
