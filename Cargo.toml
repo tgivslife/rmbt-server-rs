@@ -15,6 +15,14 @@ name = "rmbt-server"
 path = "src/main.rs"
 
 [dependencies]
+# HMAC-SHA1 (legacy v1 token) and HMAC-SHA256 (v2 token, open-rmbt-udp-ping schema).
+sha1 = "0.11"
+sha2 = "0.11"
+hmac = "0.13"
+
+# Base64 for HMAC token comparison.
+base64 = "0.22"
+
 # Logging framework (structured, level-filtered).
 log        = "0.4"
 env_logger = "0.11"
