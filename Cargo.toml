@@ -16,8 +16,15 @@ path = "src/main.rs"
 
 [dependencies]
 # Logging framework (structured, level-filtered).
-log = "0.4"
+log        = "0.4"
+env_logger = "0.11"
+
+# Timestamps in log output.
+jiff = "1"
 
 # Pre-allocated random chunk buffers (download test data).
 lazy_static = "1"
 fastrand    = "2"
+
+# Ergonomic error propagation.
+anyhow = "1"

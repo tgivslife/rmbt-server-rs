@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use log::LevelFilter;
 
 pub mod constants;
+pub mod parser;
 
 /// A single HMAC secret key loaded from the `secret.key` file.
 /// The C reference supports multiple keys (for key rotation) each with a label
