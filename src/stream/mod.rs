@@ -13,7 +13,7 @@ pub use transport::{Transport, canonical};
 pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use tungstenite::{Message, WebSocket};
+use tungstenite::{Error, Message, WebSocket, error::ProtocolError};
 
 use crate::config::constants::{MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
 
@@ -97,8 +97,7 @@ impl Stream {
                             return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
                         }
                         Ok(_) => {} // ping/pong/continuation
-                        Err(tungstenite::Error::Io(e)) => return Err(e),
-                        Err(e) => return Err(io::Error::other(e.to_string())),
+                        Err(e) => return Err(websocket_error(e)),
                     }
                 }
             }
@@ -118,8 +117,8 @@ impl Stream {
                 } else {
                     Message::Text(String::from_utf8_lossy(data).to_string().into())
                 };
-                ws.send(msg).map_err(|e| io::Error::other(e.to_string()))?;
-                ws.flush().map_err(|e| io::Error::other(e.to_string()))
+                ws.send(msg).map_err(websocket_error)?;
+                ws.flush().map_err(websocket_error)
             }
         }
     }
@@ -154,8 +153,7 @@ impl Stream {
                             return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
                         }
                         Ok(_) => {} // ping/pong/continuation
-                        Err(tungstenite::Error::Io(e)) => return Err(e),
-                        Err(e) => return Err(io::Error::other(e.to_string())),
+                        Err(e) => return Err(websocket_error(e)),
                     }
                 }
                 Ok(())
@@ -183,8 +181,7 @@ impl Stream {
                     }
                     Ok(Message::Close(_)) => return Ok(0),
                     Ok(_) => {} // ping/pong/continuation
-                    Err(tungstenite::Error::Io(e)) => return Err(e),
-                    Err(e) => return Err(io::Error::other(e.to_string())),
+                    Err(e) => return Err(websocket_error(e)),
                 }
             },
         }
@@ -222,5 +219,16 @@ impl Stream {
             Stream::Raw(br) => br.get_ref(),
             Stream::WebSocket(ws) => ws.get_ref(),
         }
+    }
+}
+
+/// As an I/O error. When the client is gone, it has the same kind as on a raw connection.
+fn websocket_error(e: Error) -> io::Error {
+    match e {
+        Error::Io(e) => e,
+        Error::ConnectionClosed | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+            io::Error::new(io::ErrorKind::ConnectionReset, e.to_string())
+        }
+        e => io::Error::other(e.to_string()),
     }
 }

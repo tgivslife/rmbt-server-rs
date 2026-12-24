@@ -70,17 +70,17 @@ fn close_ends_a_tls_stream_cleanly() {
     assert_eq!(end_of_tls_stream(false), Err(ErrorKind::UnexpectedEof));
 }
 
-/// As in the original: the handshake happens on the first read or write, so a client that
-/// does not speak TLS is noticed only there, not in `Transport::tls`.
 #[test]
-fn a_failed_handshake_shows_on_the_first_read() {
+fn a_failed_handshake_is_an_error() {
     let cert = TestCert::new();
     let config = Arc::new(build_tls_config(cert.cert.path(), cert.key.path(), false).unwrap());
-    let (mut client, server) = tcp_pair();
-    client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
-    let mut t = Transport::tls(server, config).expect("no handshake yet");
-    assert_eq!(
-        t.read(&mut [0u8; 1]).unwrap_err().kind(),
-        ErrorKind::InvalidData
-    );
+    let error = |sent: &[u8]| {
+        let (mut client, server) = tcp_pair();
+        client.write_all(sent).unwrap();
+        drop(client);
+        Transport::tls(server, config.clone()).err().unwrap().kind()
+    };
+    assert_eq!(error(b"GET / HTTP/1.1\r\n\r\n"), ErrorKind::InvalidData);
+    // The client left without a word.
+    assert_eq!(error(b""), ErrorKind::UnexpectedEof);
 }

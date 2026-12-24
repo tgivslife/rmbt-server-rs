@@ -76,7 +76,7 @@ pub fn detect_and_upgrade(
     }
 
     if !req.starts_with("GET ") {
-        debug!("unexpected HTTP method; request:\n{}", req.trim_end());
+        debug!("unexpected HTTP method; request: {}", req.trim_end());
         let resp = format!(
             "HTTP/1.1 405 Method Not Allowed\r\n\
              Connection: close\r\n\
@@ -107,7 +107,7 @@ pub fn detect_and_upgrade(
         transport.write_all(resp.as_bytes())?;
         Ok(Upgrade::Rmbt(Stream::Raw(BufReader::new(transport))))
     } else {
-        debug!("no recognized Upgrade header; request:\n{}", req.trim_end());
+        debug!("no recognized Upgrade header; request: {}", req.trim_end());
         // Browser or health-check request with no Upgrade header.
         // Send 426 so the client gets a clean HTTP response instead of a
         // dangling TLS connection, then close.

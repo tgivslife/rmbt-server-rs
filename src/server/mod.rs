@@ -289,18 +289,19 @@ impl Server {
                     match listener.accept() {
                         Ok((mio_stream, addr)) => {
                             let addr = canonical(addr);
+                            let client = client_name(&addr, self.log_full_ip);
                             let stream: TcpStream = std::net::TcpStream::from(mio_stream);
                             let _ = stream.set_nodelay(true);
                             // Accepted sockets are non-blocking (inherited from mio);
                             // worker threads use blocking I/O so we must reset it here.
                             if let Err(e) = stream.set_nonblocking(false) {
-                                error!("set_nonblocking(false) failed for {addr}: {e}");
+                                error!("set_nonblocking(false) failed for {client}: {e}");
                                 continue;
                             }
                             debug!(
-                                "accepted {} connection from {}",
+                                "accepted {} connection from {client}, port {}",
                                 if *is_tls { "TLS" } else { "TCP" },
-                                addr
+                                addr.port()
                             );
 
                             conn_id += 1;
@@ -311,7 +312,6 @@ impl Server {
                                 is_tls: *is_tls,
                             };
                             if self.jobs.try_send(job).is_err() {
-                                let client = client_name(&addr, self.log_full_ip);
                                 warn!(
                                     "[conn {conn_id}] all workers busy — dropping connection from {client}"
                                 );
@@ -427,8 +427,14 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
             if let Some(tls_cfg) = ctx.tls_cfg.as_ref() {
                 match Transport::tls(tcp.clone(), tls_cfg.clone()) {
                     Ok(t) => t,
+                    // As routine as a client that leaves after the handshake, see below.
+                    Err(e) if is_client_disconnect(&e) => {
+                        debug!("[conn {conn_id}] client disconnected during TLS handshake: {e}");
+                        break 'session "upgrade_disconnect";
+                    }
+                    // Not an error of the server: any client can cause it.
                     Err(e) => {
-                        error!("[conn {conn_id}] TLS handshake failed: {e}");
+                        info!("[conn {conn_id}] TLS handshake failed: {e}");
                         break 'session "tls_failed";
                     }
                 }
@@ -471,7 +477,12 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
         // Greeting + token validation. The auth event (validity, uuid, token type,
         // secret label) is emitted inside run_greeting where the full context exists.
         let g = match run_greeting(&mut stream, conn_id, &ctx.config, &ctx.keys, sink, &client) {
-            Ok(g) => g,
+            Ok(Some(g)) => g,
+            Ok(None) => break 'session "quit",
+            Err(e) if is_client_disconnect(&e) => {
+                info!("[conn {conn_id}] client disconnected during the greeting: {e}");
+                break 'session "disconnect";
+            }
             Err(e) => {
                 info!("[conn {conn_id}] greeting failed: {e}");
                 break 'session "auth_failed";

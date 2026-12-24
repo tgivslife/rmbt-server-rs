@@ -1,4 +1,5 @@
 use std::io::ErrorKind;
+use std::net::Shutdown;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,12 +14,12 @@ use crate::support::{make_test_token, make_v1, now_secs};
 
 const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
 
-/// UUID, token type and key label of an accepted client, or the kind of error.
-type Outcome = Result<(String, &'static str, String), ErrorKind>;
+/// UUID, token type and key label of an accepted client, nothing after QUIT, or the kind of error.
+type Outcome = Result<Option<(String, &'static str, String)>, ErrorKind>;
 
 #[expect(clippy::unnecessary_wraps, reason = "compared with an Outcome")]
 fn accepted(uuid: &str, token_type: &'static str, label: &str) -> Outcome {
-    Ok((uuid.into(), token_type, label.into()))
+    Ok(Some((uuid.into(), token_type, label.into())))
 }
 
 /// Run the greeting against a client that does what `talk` says.
@@ -42,7 +43,7 @@ fn greet(
     thread::scope(|scope| {
         let served = scope.spawn(move || {
             run_greeting(&mut stream, 1, config, &keys, sink, "127.0.0.*")
-                .map(|g| (g.uuid, g.token_type, g.label))
+                .map(|g| g.map(|g| (g.uuid, g.token_type, g.label)))
                 .map_err(|e| e.kind())
         });
         talk(&mut client);
@@ -132,10 +133,33 @@ fn anything_but_a_token_ends_the_session() {
     }
 }
 
+/// It counts as refused, not as a client that left.
+#[test]
+fn a_refused_client_need_not_wait_for_the_answer() {
+    for (line, expected) in [
+        ("TOKEN garbage", ErrorKind::PermissionDenied),
+        ("PING", ErrorKind::InvalidData),
+    ] {
+        let (mut client, mut stream) = session(false);
+        let tcp = stream.tcp().clone();
+        let served = thread::spawn(move || {
+            run_greeting(&mut stream, 1, &Config::default(), &[], None, "127.0.0.*")
+                .err()
+                .map(|e| e.kind())
+        });
+        assert_eq!(client.line(), GREETING);
+        assert_eq!(client.line(), "ACCEPT TOKEN QUIT\n");
+        // Now the answer cannot be sent.
+        tcp.socket().shutdown(Shutdown::Write).unwrap();
+        client.send(line);
+        assert_eq!(served.join().unwrap(), Some(expected), "{line}");
+    }
+}
+
 #[test]
 fn quit_instead_of_a_token() {
     let got = greet(false, &Config::default(), None, say("QUIT", "BYE\n"));
-    assert_eq!(got, Err(ErrorKind::ConnectionAborted));
+    assert_eq!(got, Ok(None));
 }
 
 #[test]

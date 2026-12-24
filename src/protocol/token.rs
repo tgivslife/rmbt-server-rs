@@ -179,12 +179,6 @@ fn validate_v2(
         return TokenResult::InvalidIp;
     };
     let ip16 = mapped_ipv6(ip);
-    debug!(
-        "[conn {}] v2 source ip {} (mapped {})",
-        conn_id,
-        ip,
-        hex(&ip16)
-    );
 
     // The time HMAC identifies the key (keyed, so no cross-key collisions in practice);
     // the IP HMAC then binds the connecting address.
@@ -201,7 +195,8 @@ fn validate_v2(
 
     let Some(label) = matched_label else {
         if ip_mismatch {
-            error!("[conn {conn_id}] v2 token rejected: source IP {ip} does not match token");
+            // Without the address: that is logged for the connection, in full only if wanted.
+            error!("[conn {conn_id}] v2 token rejected: source IP does not match token");
             return TokenResult::InvalidIp;
         }
         error!("[conn {conn_id}] v2 token rejected: HMAC mismatch");

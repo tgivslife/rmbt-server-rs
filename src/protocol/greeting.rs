@@ -35,9 +35,10 @@ pub struct Greeting {
 /// S → C:  CHUNKSIZE 4096 4096 4194304\n
 /// ```
 ///
-/// Returns a [`Greeting`] (uuid, token type, secret label) on success, or an `io::Error`
-/// if authentication fails or the connection drops. When `sink` is set, an `auth` event
-/// describing the token validity is emitted here (both on accept and on rejection).
+/// Returns a [`Greeting`] (uuid, token type, secret label) on success, `None` if the client sent
+/// QUIT instead of a token, or an `io::Error` if authentication fails or the connection drops.
+/// When `sink` is set, an `auth` event describing the token validity is emitted here (both on
+/// accept and on rejection).
 pub fn run_greeting(
     stream: &mut Stream,
     conn_id: usize,
@@ -45,7 +46,7 @@ pub fn run_greeting(
     keys: &[SecretKey],
     sink: Option<&EventSink>,
     client: &str,
-) -> io::Result<Greeting> {
+) -> io::Result<Option<Greeting>> {
     // ── Send version string and token prompt ──────────────────────────────────
     stream.write_line(GREETING)?;
     stream.write_line("ACCEPT TOKEN QUIT\n")?;
@@ -63,14 +64,13 @@ pub fn run_greeting(
     let token_value = if let Some(rest) = line.strip_prefix("TOKEN ") {
         rest.trim()
     } else if line.trim_start().starts_with("QUIT") {
+        info!("[conn {conn_id}] QUIT received instead of a token");
         stream.write_line("BYE\n")?;
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionAborted,
-            "client sent QUIT before TOKEN",
-        ));
+        return Ok(None);
     } else {
         error!("[conn {conn_id}] expected TOKEN, got: {line:?}");
-        stream.write_line("ERR\n")?;
+        // Refused, even if the client does not wait for the answer. The same below.
+        let _ = stream.write_line("ERR\n");
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "expected TOKEN line",
@@ -125,7 +125,7 @@ pub fn run_greeting(
                         Some(reason),
                     );
                 }
-                stream.write_line("ERR\n")?;
+                let _ = stream.write_line("ERR\n");
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "token rejected",
@@ -155,11 +155,11 @@ pub fn run_greeting(
     let chunksize_line = format!("CHUNKSIZE {CHUNK_SIZE} {MIN_CHUNK_SIZE} {MAX_CHUNK_SIZE}\n");
     stream.write_line(&chunksize_line)?;
 
-    Ok(Greeting {
+    Ok(Some(Greeting {
         uuid,
         token_type,
         label,
-    })
+    }))
 }
 
 /// Map a rejecting [`TokenResult`] to a short machine-readable reason code for logging.

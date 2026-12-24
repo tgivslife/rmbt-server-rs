@@ -312,12 +312,10 @@ fn close_events_tell_how_a_connection_ended() {
         (p.tcp, String::new(), "upgrade_disconnect"),
         (p.tcp, format!("{UPGRADE}TOKEN garbage\n"), "auth_failed"),
         (p.tcp, format!("{UPGRADE}TOKEN {}\n", token()), "disconnect"),
-        // As in the original: a failed TLS handshake counts as a failed upgrade.
-        (
-            p.tls,
-            "GET / HTTP/1.1\r\n\r\n".to_string(),
-            "upgrade_failed",
-        ),
+        (p.tcp, format!("{UPGRADE}QUIT\n"), "quit"),
+        (p.tcp, UPGRADE.to_string(), "disconnect"),
+        (p.tls, "GET / HTTP/1.1\r\n\r\n".to_string(), "tls_failed"),
+        (p.tls, String::new(), "upgrade_disconnect"),
     ] {
         request(addr, &sent);
         let (id, event) = next_event(&collector);
@@ -325,11 +323,83 @@ fn close_events_tell_how_a_connection_ended() {
             (id.as_str(), &event["client"]),
             ("connect", &"127.0.0.1".into())
         );
-        let close = std::iter::repeat_with(|| next_event(&collector))
-            .find(|(id, _)| id == "close")
-            .unwrap()
-            .1;
-        assert_eq!(close["end"], end, "{sent}");
+        assert_eq!(next_end(&collector), end, "{sent}");
+    }
+
+    // A client that does not trust the certificate.
+    let mut client = TestCert::new().client(connect(p.tls), &[&TLS13]);
+    client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap_err();
+    assert_eq!(next_end(&collector), "tls_failed");
+
+    // A WebSocket client that leaves without a closing message, before and after the login.
+    let client = Client::connect(connect(p.tcp), true);
+    drop(client);
+    assert_eq!(next_end(&collector), "disconnect");
+    let mut client = Client::connect(connect(p.tcp), true);
+    client.send(&format!("TOKEN {}", token()));
+    while client.line() != ACCEPT {}
+    drop(client);
+    assert_eq!(next_end(&collector), "disconnect");
+}
+
+/// The `end` of the next `close` event.
+fn next_end(collector: &Collector) -> serde_json::Value {
+    std::iter::repeat_with(|| next_event(collector))
+        .find_map(|(id, mut event)| (id == "close").then(|| event["end"].take()))
+        .unwrap()
+}
+
+// ── Log ─────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_log_has_full_addresses_only_if_wanted() {
+    let foreign = make_test_token("new-secret", UUID, now_secs(), "192.0.2.1".parse().unwrap());
+    for (extra, client) in [
+        (&[][..], "127.0.0.*"),
+        (&["--log-full-ip"][..], "127.0.0.1"),
+    ] {
+        let mut p = Program::start(extra);
+        request(p.tcp, &format!("{UPGRADE}TOKEN {foreign}\n"));
+        assert!(p.logged(&format!("accepted TCP connection from {client}, port ")));
+        assert!(p.logged(&format!("[conn 1] connection from {client}")));
+        assert!(p.logged("[conn 1] v2 token rejected: source IP does not match token"));
+        assert!(p.logged("[conn 1] closing connection"));
+        for line in p.log().iter().filter(|line| !line.contains("listening on")) {
+            // The second one is how a v2 token has it.
+            for address in ["127.0.0.1", "7f000001"] {
+                assert!(client == address || !line.contains(address), "{line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn clients_cannot_forge_the_log() {
+    let mut p = Program::start(&["--no-token-check"]);
+    for (sent, logged) in [
+        (
+            "A\nforged /ip HTTP/1.1\r\n\r\n".to_string(),
+            r"[conn 1] ip check A\nforged /ip -> 405",
+        ),
+        (
+            "A\nforged / HTTP/1.1\r\n\r\n".to_string(),
+            r"unexpected HTTP method; request: A\nforged / HTTP/1.1",
+        ),
+        (
+            format!("{UPGRADE}TOKEN a\rforged\x1b[2K_b_c\n"),
+            r"[conn 3] token NOT CHECKED; uuid=a\rforged\u{1b}[2K",
+        ),
+    ] {
+        request(p.tcp, &sent);
+        assert!(p.logged(logged), "{logged}\n{:#?}", p.log());
+    }
+    assert!(p.logged("[conn 3] closing connection"));
+    for line in p.log() {
+        // Every line starts with the date.
+        assert!(
+            line.starts_with("20") && !line.contains(char::is_control),
+            "{line:?}"
+        );
     }
 }
 

@@ -127,6 +127,11 @@ impl Program {
         true
     }
 
+    /// The lines of the log that `logged` has read so far.
+    pub fn log(&self) -> &[String] {
+        &self.log
+    }
+
     /// Send a signal such as `INT`.
     #[cfg(unix)]
     pub fn signal(&self, name: &str) {

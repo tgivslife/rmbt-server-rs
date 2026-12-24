@@ -2,9 +2,11 @@ mod tcp;
 mod transport;
 mod websocket_upgrade;
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::iter;
 
 use rmbt_server::config::constants::MAX_LINE_LENGTH;
+use rmbt_server::stream::Stream;
 use tungstenite::Message;
 
 use crate::support::net::{raw, websocket};
@@ -164,4 +166,33 @@ fn websocket_close_ends_the_stream() {
     let mut buf = [0u8; 8];
     assert_eq!(s.read(&mut buf).unwrap(), 3);
     assert_eq!(s.read(&mut buf).unwrap(), 0);
+}
+
+/// Many clients just leave, without the closing message.
+#[test]
+fn a_lost_websocket_connection_is_reported_as_such() {
+    let reads: [fn(&mut Stream) -> io::Result<()>; 3] = [
+        |s| s.read_line().map(drop),
+        |s| s.read_exact(&mut [0; 4]),
+        |s| s.read(&mut [0; 4]).map(drop),
+    ];
+    for read in reads {
+        let (client, mut s) = websocket();
+        drop(client);
+        assert_eq!(read(&mut s).unwrap_err().kind(), ErrorKind::ConnectionReset);
+    }
+
+    let (client, mut s) = websocket();
+    drop(client);
+    let error = iter::repeat_with(|| s.write_all(&[0; 4096]))
+        .find_map(Result::err)
+        .unwrap();
+    // Which one depends on the system.
+    assert!(
+        matches!(
+            error.kind(),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+        ),
+        "{error:?}"
+    );
 }

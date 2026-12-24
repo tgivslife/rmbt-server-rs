@@ -27,10 +27,11 @@ impl Transport {
 
     /// Perform a TLS server handshake and return a TLS transport.
     pub fn tls(tcp: impl Into<Tcp>, tls_cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
-        let conn = ServerConnection::new(tls_cfg).map_err(io::Error::other)?;
+        let mut tcp = tcp.into();
+        let mut conn = ServerConnection::new(tls_cfg).map_err(io::Error::other)?;
+        conn.complete_io(&mut tcp)?;
         Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(
-            conn,
-            tcp.into(),
+            conn, tcp,
         ))))
     }
 
