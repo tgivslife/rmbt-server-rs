@@ -46,6 +46,11 @@ pub const MAX_LINE_LENGTH: usize = 1024;
 /// blocking download write or upload chunk must then complete within the shorter
 /// window), so it is left at the reference value of 30s.
 pub const SOCKET_TIMEOUT_SECS: u64 = 30;
+/// How many connections may wait for a free worker, for each worker there is.
+pub const QUEUE_PER_WORKER: usize = 8;
+
+/// The most that may wait, however many workers there are. The queue is allocated at the start.
+pub const MAX_QUEUE: usize = 4096;
 
 /// How long open connections may go on once the server is told to stop. By default `docker
 /// stop` waits ten seconds before it kills the server, which needs the rest of that time to

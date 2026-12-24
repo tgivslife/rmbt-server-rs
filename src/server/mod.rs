@@ -7,6 +7,7 @@ use mio::{Events, Interest, Poll, Token};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError,
     atomic::{AtomicBool, Ordering},
@@ -15,7 +16,7 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::config::constants::{SOCKET_TIMEOUT_SECS, STOP_GRACE_SECS};
+use crate::config::constants::{MAX_QUEUE, QUEUE_PER_WORKER, SOCKET_TIMEOUT_SECS, STOP_GRACE_SECS};
 use crate::config::parser::read_secret_keys;
 use crate::config::{Config, SecretKey};
 use crate::events::{ConnStats, EventSink};
@@ -28,6 +29,8 @@ use crate::tls::build_tls_config;
 
 /// A connection on its way from the accept loop to a worker thread.
 struct Job {
+    /// Counts all connections, to tell them apart in the log and the events.
+    conn_id: usize,
     stream: TcpStream,
     addr: SocketAddr,
     is_tls: bool,
@@ -35,7 +38,6 @@ struct Job {
 
 /// A worker thread as seen by the accept loop.
 struct Worker {
-    jobs: mpsc::SyncSender<Job>,
     current: Arc<Current>,
     thread: JoinHandle<()>,
 }
@@ -90,6 +92,9 @@ struct WorkerCtx {
 pub struct Server {
     shutdown: Arc<AtomicBool>,
     workers: Vec<Worker>,
+    /// The queue that all workers take their next connection from.
+    jobs: mpsc::SyncSender<Job>,
+    log_full_ip: bool,
 }
 
 impl Server {
@@ -176,35 +181,38 @@ impl Server {
         };
 
         let num_workers = ctx.config.num_workers;
+        let log_full_ip = ctx.config.log_full_ip;
         let mut workers = Vec::new();
+        let queue_length = num_workers.saturating_mul(QUEUE_PER_WORKER).min(MAX_QUEUE);
+        let (jobs, queue) = mpsc::sync_channel::<Job>(queue_length);
+        let queue = Arc::new(Mutex::new(queue));
 
         for id in 0..num_workers {
-            // Bounded channel: capacity of 8 lets a worker queue several
-            // connections before back-pressure kicks in, preventing drops when
-            // round-robin lands on a temporarily-busy worker.
-            let (jobs, rx) = mpsc::sync_channel::<Job>(8);
             let current = Arc::new(Current::default());
 
             let ctx2 = ctx.clone();
+            let queue2 = queue.clone();
             let current2 = current.clone();
 
             let thread = thread::Builder::new()
                 .name(format!("rmbt-worker-{id}"))
                 .stack_size(2 * 1024 * 1024)
-                .spawn(move || worker_loop(id, &rx, &ctx2, &current2))
+                .spawn(move || worker_loop(id, &queue2, &ctx2, &current2))
                 .with_context(|| format!("cannot start worker thread {}", id + 1))?;
-            workers.push(Worker {
-                jobs,
-                current,
-                thread,
-            });
+            workers.push(Worker { current, thread });
         }
 
         let shutdown = Arc::new(AtomicBool::new(false));
-        Ok((Self { shutdown, workers }, tcp_listeners, tls_listeners))
+        let server = Self {
+            shutdown,
+            workers,
+            jobs,
+            log_full_ip,
+        };
+        Ok((server, tcp_listeners, tls_listeners))
     }
 
-    /// Run the accept loop (blocking).  Dispatches connections round-robin to
+    /// Run the accept loop (blocking).  Puts connections into the queue for the
     /// workers.  Once the shutdown signal is set, it takes no new connections, lets the
     /// workers finish and returns.
     pub fn run(
@@ -243,7 +251,7 @@ impl Server {
             mio_listeners.len()
         );
 
-        let mut next_worker = 0usize;
+        let mut conn_id = 0usize;
 
         loop {
             // Block until a connection arrives or the shutdown-check timeout fires.
@@ -282,17 +290,18 @@ impl Server {
                                 addr
                             );
 
-                            // Round-robin dispatch.
-                            let worker = &self.workers[next_worker % self.workers.len()];
-                            next_worker += 1;
-
+                            conn_id += 1;
                             let job = Job {
+                                conn_id,
                                 stream,
                                 addr,
                                 is_tls: *is_tls,
                             };
-                            if worker.jobs.try_send(job).is_err() {
-                                debug!("all workers busy — dropping connection from {addr}");
+                            if self.jobs.try_send(job).is_err() {
+                                let client = client_name(&addr, self.log_full_ip);
+                                warn!(
+                                    "[conn {conn_id}] all workers busy — dropping connection from {client}"
+                                );
                             }
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -308,7 +317,9 @@ impl Server {
         info!("shutdown signal received");
         // New clients are refused from here on, instead of waiting for an answer.
         drop(mio_listeners);
-        stop_workers(self.workers);
+        // Without its sender, the queue ends once it is empty, and with it each worker.
+        drop(self.jobs);
+        stop_workers(&self.workers);
         Ok(())
     }
 
@@ -318,12 +329,10 @@ impl Server {
 }
 
 /// Let the workers finish the connections they have, and end those that take too long.
-fn stop_workers(workers: Vec<Worker>) {
-    // Without the sender of its queue, a worker ends as soon as the queue is empty.
-    let workers: Vec<_> = workers.into_iter().map(|w| (w.current, w.thread)).collect();
+fn stop_workers(workers: &[Worker]) {
     let all_ended = |time| {
         let until = Instant::now() + time;
-        while workers.iter().any(|(_, thread)| !thread.is_finished()) {
+        while workers.iter().any(|w| !w.thread.is_finished()) {
             if Instant::now() >= until {
                 return false;
             }
@@ -332,14 +341,14 @@ fn stop_workers(workers: Vec<Worker>) {
         true
     };
 
-    let open = workers.iter().filter(|(c, _)| c.is_open()).count();
+    let open = workers.iter().filter(|w| w.current.is_open()).count();
     if open > 0 {
         info!("waiting up to {STOP_GRACE_SECS} s for {open} open connection(s)");
     }
     if all_ended(Duration::from_secs(STOP_GRACE_SECS)) {
         return;
     }
-    let ended = workers.iter().filter(|(c, _)| c.close()).count();
+    let ended = workers.iter().filter(|w| w.current.close()).count();
     warn!("ended {ended} connection(s) that were still open");
     // They only have to log it.
     if !all_ended(Duration::from_secs(1)) {
@@ -349,20 +358,21 @@ fn stop_workers(workers: Vec<Worker>) {
 
 // ─── Worker thread ────────────────────────────────────────────────────────────
 
-fn worker_loop(id: usize, rx: &mpsc::Receiver<Job>, ctx: &WorkerCtx, current: &Current) {
+fn worker_loop(id: usize, queue: &Mutex<mpsc::Receiver<Job>>, ctx: &WorkerCtx, current: &Current) {
     debug!("worker {id} started");
-    // Connection counter — incrementing per worker, used for log correlation.
-    let mut conn_seq: usize = 0;
 
-    // Ends when the server stops and drops the other end of the queue.
-    for job in rx {
+    loop {
+        // One free worker waits for a connection, the others for this lock. A statement of
+        // its own, so that the lock is released before the connection is served.
+        let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        let Ok(job) = job else {
+            break; // the server stops
+        };
         let tcp = Tcp::from(job.stream);
         if !current.set(&tcp) {
             break;
         }
-        conn_seq += 1;
-        let conn_id = id * 100_000 + conn_seq;
-        handle_connection(conn_id, tcp, job.addr, job.is_tls, ctx);
+        handle_connection(job.conn_id, tcp, job.addr, job.is_tls, ctx);
     }
 
     debug!("worker {id} stopped");
@@ -370,13 +380,7 @@ fn worker_loop(id: usize, rx: &mpsc::Receiver<Job>, ctx: &WorkerCtx, current: &C
 
 #[expect(clippy::too_many_lines, reason = "to be split with the server module")]
 fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, ctx: &WorkerCtx) {
-    // Client address for logs: full IP only when explicitly enabled, otherwise the
-    // anonymised form (last octet for IPv4, everything past /48 for IPv6 dropped).
-    let client = if ctx.config.log_full_ip {
-        addr.ip().to_string()
-    } else {
-        anonymise_addr(&addr)
-    };
+    let client = client_name(&addr, ctx.config.log_full_ip);
     info!("[conn {conn_id}] connection from {client}");
 
     let sink = ctx.sink.as_deref();
@@ -392,7 +396,7 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
     // Run the whole session in a labelled block so there is exactly one close-event
     // emission, regardless of how/where the session ends. The block evaluates to a
     // short machine-readable "end" reason.
-    let end_reason: &str = 'session: {
+    let end_reason = catch_panic(conn_id, || 'session: {
         // Apply socket-level I/O timeout (mirrors C's SO_RCVTIMEO/SO_SNDTIMEO).
         let timeout = Some(Duration::from_secs(SOCKET_TIMEOUT_SECS));
         let socket = tcp.socket();
@@ -481,7 +485,7 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
                 }
             },
         }
-    };
+    });
     // Whatever the session made of it, this is why it ended.
     let end_reason = if tcp.was_ended() {
         "shutdown"
@@ -518,6 +522,17 @@ fn handle_connection(conn_id: usize, tcp: Tcp, addr: SocketAddr, is_tls: bool, c
     }
 }
 
+/// Run the session of a connection and return its end reason. A panic, which is always a bug
+/// in the server, ends only this connection and not the worker.
+pub fn catch_panic(conn_id: usize, session: impl FnOnce() -> &'static str) -> &'static str {
+    // Unwind safe: what the session has changed so far is only reported, nothing relies on it.
+    catch_unwind(AssertUnwindSafe(session)).unwrap_or_else(|_| {
+        // What happened, and where, is on stderr already.
+        error!("[conn {conn_id}] the session panicked");
+        "panic"
+    })
+}
+
 /// True for I/O errors that mean the peer simply went away — a preconnect or
 /// spare socket closed, an RST, or a clean EOF — rather than a protocol error.
 fn is_client_disconnect(e: &io::Error) -> bool {
@@ -531,6 +546,16 @@ fn is_client_disconnect(e: &io::Error) -> bool {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/// Client address for logs and events: the full IP only when explicitly enabled, otherwise
+/// the anonymised form (last octet for IPv4, everything past /48 for IPv6 dropped).
+fn client_name(addr: &SocketAddr, full: bool) -> String {
+    if full {
+        addr.ip().to_string()
+    } else {
+        anonymise_addr(addr)
+    }
+}
 
 /// Bind a TCP listener on the given address, like `TcpListener::bind`. With `ipv6_only`,
 /// `[::]` does not take IPv4 clients; without it the system decides.

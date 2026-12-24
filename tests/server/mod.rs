@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rmbt_server::config::Config;
 use rmbt_server::config::constants::GREETING;
-use rmbt_server::server::{Server, anonymise_addr};
+use rmbt_server::server::{Server, anonymise_addr, catch_panic};
 use rustls::version::TLS13;
 
 use crate::support::client::Client;
@@ -29,6 +29,18 @@ fn ipv6_keeps_only_first_48_bits() {
         .unwrap();
     assert_eq!(anonymise_addr(&addr), "2001:db8:85a3:*");
 }
+#[test]
+fn a_panic_becomes_an_end_reason() {
+    let mut commands = 0;
+    assert_eq!(catch_panic(1, || "quit"), "quit");
+    let reason = catch_panic(1, || {
+        commands += 1;
+        panic!("on purpose, for this test")
+    });
+    // What was counted until then is still there for the close event.
+    assert_eq!((reason, commands), ("panic", 1));
+}
+
 // ── Stopping ────────────────────────────────────────────────────────────────────
 
 const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";

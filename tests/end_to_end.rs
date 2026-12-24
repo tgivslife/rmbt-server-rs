@@ -1,8 +1,7 @@
 //! The real program, started with command-line options and used over the network.
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener};
-use std::time::Duration;
 
 use rmbt_server::config::constants::GREETING;
 use rmbt_server::version;
@@ -105,33 +104,54 @@ fn without_token_check_no_key_file_is_needed() {
     measure(&mut Client::connect(connect(p.tcp), false), "anything");
 }
 
-/// As in the original: connections go to the workers in turn, whether these are free or not.
+const GET_VERSION: &str = "GET /version HTTP/1.1\r\n\r\n";
+
 #[test]
-fn a_connection_waits_behind_a_busy_worker_while_another_is_free() {
+fn a_free_worker_takes_the_next_connection() {
     let p = Program::start(&["-t", "2"]);
-    let get_version = "GET /version HTTP/1.1\r\n\r\n";
     let mut first = Client::connect(connect(p.tcp), false);
     assert_eq!(first.line(), GREETING);
-    assert!(request(p.tcp, get_version).starts_with("HTTP/1.1 200 ")); // the second worker is done
+    // One worker is busy, so the other one has to serve all of these.
+    for _ in 0..5 {
+        assert!(request(p.tcp, GET_VERSION).starts_with("HTTP/1.1 200 "));
+    }
+}
 
-    let mut third = connect(p.tcp);
-    third.write_all(get_version.as_bytes()).unwrap();
-    third
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .unwrap();
-    let waiting = third.read(&mut [0u8; 1]).unwrap_err().kind();
-    assert!(
-        matches!(waiting, ErrorKind::WouldBlock | ErrorKind::TimedOut),
-        "{waiting:?}"
-    );
+#[test]
+fn a_full_queue_refuses_connections() {
+    let mut p = Program::start(&["-t", "1", "-log", "info"]);
+    let mut first = Client::connect(connect(p.tcp), false);
+    assert_eq!(first.line(), GREETING);
 
+    let mut waiting: Vec<_> = (0..8).map(|_| connect(p.tcp)).collect();
+    // Nothing is sent back, not even an error: the connection is closed.
+    assert_eq!(connect(p.tcp).read(&mut [0; 1]).unwrap_or(0), 0);
+    assert!(p.logged("[conn 10] all workers busy — dropping connection from 127.0.0.*"));
+
+    // The others get their turn, in the order they came.
     drop(first);
-    third
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let mut answer = String::new();
-    third.read_to_string(&mut answer).unwrap();
-    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    for (i, s) in waiting.iter_mut().enumerate() {
+        s.write_all(GET_VERSION.as_bytes()).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(p.logged(&format!("[conn {}] version ", i + 2)));
+    }
+}
+
+#[test]
+fn connection_ids_count_all_connections() {
+    let (_, collector) = Collector::new();
+    let p = Program::start(&["--syslog", &collector.addr()]);
+    assert_eq!(next_event(&collector).0, "lifecycle");
+    // More than there are workers, so some of them serve a second one.
+    for id in 1..=9 {
+        request(p.tcp, GET_VERSION);
+        for name in ["connect", "close"] {
+            let (msgid, event) = next_event(&collector);
+            assert_eq!((msgid.as_str(), &event["conn"]), (name, &id.into()));
+        }
+    }
 }
 
 // ── Listening on all addresses ──────────────────────────────────────────────────
