@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener};
 
 use rmbt_server::config::constants::GREETING;
-use rmbt_server::version;
+use rmbt_server::http::version;
 use rustls::version::{TLS12, TLS13};
 
 use crate::support::client::Client;
@@ -425,8 +425,8 @@ fn clients_cannot_forge_the_log() {
     let mut p = Program::start(&["--no-token-check"]);
     for (sent, logged) in [
         (
-            "A\nforged /ip HTTP/1.1\r\n\r\n".to_string(),
-            r"[conn 1] ip check A\nforged /ip -> 405",
+            "A\rforged /ip HTTP/1.1\r\n\r\n".to_string(),
+            r"[conn 1] ip check A\rforged /ip -> 405",
         ),
         (
             "A\nforged / HTTP/1.1\r\n\r\n".to_string(),

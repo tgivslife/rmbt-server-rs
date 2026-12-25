@@ -21,12 +21,13 @@ use crate::config::constants::{MAX_QUEUE, QUEUE_PER_WORKER, SOCKET_TIMEOUT_SECS,
 use crate::config::parser::read_secret_keys;
 use crate::config::{Config, SecretKey};
 use crate::events::{ConnStats, EventSink};
+use crate::http::{Upgrade, detect_and_upgrade};
 use crate::protocol::{
     chunks,
     commands::run_commands,
     greeting::{Greeting, run_greeting},
 };
-use crate::stream::{Tcp, TcpHandle, Transport, Upgrade, canonical, detect_and_upgrade};
+use crate::stream::{Tcp, TcpHandle, Transport, canonical};
 use crate::tls::build_tls_config;
 
 /// A connection on its way from the accept loop to a worker thread.

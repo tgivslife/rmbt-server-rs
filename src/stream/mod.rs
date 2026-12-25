@@ -6,11 +6,9 @@
 /// `tungstenite::WebSocket` for WebSocket framing, or used as-is for raw RMBT.
 mod tcp;
 mod transport;
-mod websocket_upgrade;
 
 pub use tcp::{Tcp, TcpHandle};
 pub use transport::{Transport, canonical};
-pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 
 use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
 use tungstenite::protocol::frame::FrameHeader;

@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::thread;
 
 use rmbt_server::config::SecretKey;
-use rmbt_server::ip_check::{IpAnswer, IpError, ip_response, matches};
-use rmbt_server::stream::{Transport, detect_and_upgrade};
+use rmbt_server::http::detect_and_upgrade;
+use rmbt_server::http::ip::{IpAnswer, IpError, ip_response};
+use rmbt_server::stream::Transport;
 use rmbt_server::tls::build_tls_config;
 use rustls::version::TLS13;
 
@@ -58,15 +59,6 @@ fn status(body: &str) -> &'static str {
         Ok(_) => "200",
         Err((status, _)) => &status[..3],
     }
-}
-
-#[test]
-fn matches_path() {
-    assert!(matches("/ip"));
-    assert!(matches("/ip?x=1"));
-    assert!(!matches("/ip/"));
-    assert!(!matches("/ipx"));
-    assert!(!matches("/RMBTControlServer/ip"));
 }
 
 #[test]
@@ -362,11 +354,14 @@ fn preflight_and_cross_origin_answers() {
     );
     assert_eq!(served.unwrap(), "OPTIONS /ip -> 200");
 
+    let header = "\r\nAccess-Control-Allow-Origin: *\r\n";
     let (response, _) = post("Content-Type: application/json\r\nOrigin: null\r\n", "{}");
-    assert!(
-        response.contains("\r\nAccess-Control-Allow-Origin: *\r\n"),
-        "{response}"
-    );
+    assert!(response.contains(header), "{response}");
+    // Without it a browser would not show the page what is wrong.
+    let request = "GET /ip HTTP/1.1\r\nOrigin: https://example.com\r\n\r\n";
+    let (response, _) = serve(request, false, &keys());
+    assert!(response.starts_with("HTTP/1.1 405 "), "{response}");
+    assert!(response.contains(header), "{response}");
 }
 
 #[test]
@@ -380,19 +375,24 @@ fn unsuitable_requests_get_their_status() {
     );
     assert_eq!(served.unwrap(), "GET /ip -> 405");
 
-    let (response, _) = serve(
-        "POST /ip HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
-        false,
-        &keys(),
-    );
-    assert!(
-        response.starts_with("HTTP/1.1 411 Length Required\r\n"),
-        "{response}"
-    );
-    assert!(
-        response.ends_with(r#"{"error":["Content-Length required"]}"#),
-        "{response}"
-    );
+    // The second is one list in two headers.
+    for encoding in ["chunked", "gzip\r\nTransfer-Encoding: Chunked"] {
+        let request = format!("POST /ip HTTP/1.1\r\nTransfer-Encoding: {encoding}\r\n\r\n");
+        let (response, _) = serve(&request, false, &keys());
+        assert!(
+            response.starts_with("HTTP/1.1 411 Length Required\r\n"),
+            "{response}"
+        );
+        assert!(
+            response.ends_with(r#"{"error":["Content-Length required"]}"#),
+            "{response}"
+        );
+    }
+
+    let (response, _) = post("Content-Type: text/plain\r\n", "{}");
+    let head =
+        "HTTP/1.1 415 Unsupported Media Type\r\nConnection: close\r\nAccept: application/json\r\n";
+    assert!(response.starts_with(head), "{response}");
 
     // The limit is 8192 bytes.
     let json = "Content-Type: application/json\r\n";
@@ -403,6 +403,32 @@ fn unsuitable_requests_get_their_status() {
         response.starts_with("HTTP/1.1 413 Content Too Large\r\n"),
         "{response}"
     );
+}
+
+/// The client announces 1 MiB, sends 64 KiB and waits: the answer comes without the rest.
+#[test]
+fn only_a_part_of_too_long_a_body_is_read() {
+    let (mut client, server) = tcp_pair();
+    let served =
+        thread::spawn(move || detect_and_upgrade(Transport::plain(server), false, &[], 1).is_ok());
+    let head = "POST /ip HTTP/1.1\r\nContent-Length: 1048576\r\n\r\n";
+    client.write_all(head.as_bytes()).unwrap();
+    client.write_all(" ".repeat(64 * 1024).as_bytes()).unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 413 "), "{response}");
+    assert!(served.join().unwrap());
+}
+
+/// Only a `POST` has a body to read.
+#[test]
+fn a_bad_length_matters_only_for_a_post() {
+    for (method, status) in [("OPTIONS", "200"), ("GET", "405")] {
+        let request = format!("{method} /ip HTTP/1.1\r\nContent-Length: ten\r\n\r\n");
+        let (response, served) = serve(&request, false, &keys());
+        assert_eq!(&response[9..12], status, "{method}");
+        assert_eq!(served.unwrap(), format!("{method} /ip -> {status}"));
+    }
 }
 
 #[test]

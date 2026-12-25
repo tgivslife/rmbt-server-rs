@@ -14,11 +14,10 @@
 mod config;
 mod end_to_end;
 mod events;
-mod ip_check;
+mod http;
 mod logger;
 mod protocol;
 mod server;
 mod stream;
 mod support;
 mod tls;
-mod version;

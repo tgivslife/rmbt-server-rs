@@ -1,0 +1,134 @@
+// Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
+
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use log::debug;
+use sha1::{Digest, Sha1};
+use std::io;
+use tungstenite::WebSocket;
+use tungstenite::protocol::{Role, WebSocketConfig};
+
+use super::{Request, Response, ip, version};
+use crate::config::SecretKey;
+use crate::config::constants::{GREETING, MAX_LINE_LENGTH};
+use crate::stream::{Stream, Transport};
+
+// RFC 6455 §1.3 magic suffix appended to Sec-WebSocket-Key before SHA-1.
+const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// Outcome of the HTTP phase of a connection.
+pub enum Upgrade {
+    /// Upgraded to an RMBT stream (raw or WebSocket).
+    Rmbt(Stream),
+    /// A plain HTTP request to `/ip` was answered; carries a log summary.
+    IpCheck(String),
+    /// A plain HTTP request to `/version` was answered; carries a log summary.
+    Version(String),
+}
+
+/// Detect the HTTP upgrade type, complete the handshake, and return a `Stream`.
+///
+/// Called for every new connection when the server operates in HTTP/WebSocket
+/// mode (always, matching the C reference's `-w` behaviour which is now the
+/// default).  Requests to `/ip` (any method) are answered by the IP check
+/// instead, and requests to `/version` by the version endpoint.
+///
+/// `add_hsts` appends a `Strict-Transport-Security` header to the HTTP
+/// responses; the caller sets it only for TLS connections when HSTS is enabled.
+/// `keys` are the loaded secret keys, used to check the token of `/ip`
+/// requests; `conn_id` is used for log correlation.
+pub fn detect_and_upgrade(
+    mut transport: Transport,
+    add_hsts: bool,
+    keys: &[SecretKey],
+    conn_id: usize,
+) -> io::Result<Upgrade> {
+    let request = Request::read(&mut transport)?;
+
+    if request.is_for("/ip") {
+        let summary = ip::handle(&mut transport, &request, add_hsts, keys, conn_id)?;
+        transport.close();
+        return Ok(Upgrade::IpCheck(summary));
+    }
+    if request.is_for("/version") {
+        let summary = version::handle(&mut transport, &request, add_hsts)?;
+        transport.close();
+        return Ok(Upgrade::Version(summary));
+    }
+
+    if request.method() != "GET" {
+        debug!("unexpected HTTP method; request: {}", request.text());
+        let _ = Response::new("405 Method Not Allowed").send(&mut transport, add_hsts);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected HTTP GET",
+        ));
+    }
+
+    // A list, with what the client likes best first. A version may follow a protocol's name.
+    let protocol = request
+        .headers("Upgrade")
+        .flat_map(|list| list.split(','))
+        .filter_map(|protocol| protocol.split('/').next())
+        .map(|name| name.trim().to_ascii_lowercase())
+        .find(|name| matches!(name.as_str(), "websocket" | "rmbt"));
+
+    match protocol.as_deref() {
+        Some("websocket") => websocket_handshake(transport, &request, add_hsts).map(Upgrade::Rmbt),
+        // Plain RMBT: acknowledge the upgrade and continue without WS framing.
+        Some(_) => {
+            Response::switch_to("RMBT").send(&mut transport, add_hsts)?;
+            Ok(Upgrade::Rmbt(Stream::raw(transport)))
+        }
+        None => {
+            debug!("no recognized Upgrade header; request: {}", request.text());
+            // Browser or health-check request with no Upgrade header.
+            // Send 426 so the client gets a clean HTTP response instead of a
+            // dangling TLS connection, then close.
+            let version = GREETING.trim(); // e.g. "RMBTv1.7.0"
+            let _ = Response::new("426 Upgrade Required")
+                .connection_header("Upgrade", "RMBT, websocket")
+                .body("text/plain", format!("RMBT measurement server - {version}"))
+                .send(&mut transport, add_hsts);
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "no recognized Upgrade header (need 'websocket' or 'rmbt')",
+            ))
+        }
+    }
+}
+
+/// Complete the RFC 6455 WebSocket opening handshake.
+///
+/// We implement the handshake directly (parse Sec-WebSocket-Key, compute
+/// Sec-WebSocket-Accept via SHA-1, send the HTTP 101 response) rather than
+/// using tungstenite's `accept()` so that we control when we read vs. write
+/// and can reuse the transport we already hold.
+fn websocket_handshake(
+    mut transport: Transport,
+    request: &Request,
+    add_hsts: bool,
+) -> io::Result<Stream> {
+    let key = request
+        .header("Sec-WebSocket-Key")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing Sec-WebSocket-Key"))?;
+
+    // Compute Sec-WebSocket-Accept = base64(SHA1(key + WS_GUID)).
+    let mut hasher = Sha1::new();
+    hasher.update(key.as_bytes());
+    hasher.update(WS_GUID);
+    let accept = B64.encode(hasher.finalize());
+
+    Response::switch_to("websocket")
+        .connection_header("Sec-WebSocket-Accept", &accept)
+        .send(&mut transport, add_hsts)?;
+
+    // Promote the transport to a WebSocket stream using tungstenite for framing.
+    // Role::Server means tungstenite expects masked frames from clients and sends
+    // unmasked frames to clients (RFC 6455 §5.1).
+    // Until the login there are only lines, see `Stream::allow_chunks`.
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_LINE_LENGTH))
+        .max_frame_size(Some(MAX_LINE_LENGTH));
+    let ws = WebSocket::from_raw_socket(transport, Role::Server, Some(config));
+    Ok(Stream::websocket(ws))
+}

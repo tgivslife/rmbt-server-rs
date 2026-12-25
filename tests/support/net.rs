@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use rmbt_server::config::SecretKey;
 use rmbt_server::events::EventSink;
-use rmbt_server::stream::{Stream, Transport, Upgrade, detect_and_upgrade};
+use rmbt_server::http::{Upgrade, detect_and_upgrade};
+use rmbt_server::stream::{Stream, Transport};
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::CertificateDer;
 use rustls::{

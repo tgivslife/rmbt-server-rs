@@ -1,17 +1,8 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use rmbt_server::version::{body, matches};
+use rmbt_server::http::version::body;
 
 use crate::support::net::serve;
-
-#[test]
-fn matches_path() {
-    assert!(matches("/version"));
-    assert!(matches("/version?x=1"));
-    assert!(!matches("/version/"));
-    assert!(!matches("/versions"));
-    assert!(!matches("/RMBTControlServer/version"));
-}
 
 #[test]
 fn body_is_json_with_the_build_version() {
@@ -64,5 +55,11 @@ fn browsers_may_call_it_from_another_site() {
     );
     let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\
                 Strict-Transport-Security: max-age=31536000\r\nAccess-Control-Allow-Origin: *\r\n";
+    assert!(response.starts_with(head), "{response}");
+
+    let request = "POST /version HTTP/1.1\r\nOrigin: https://example.com\r\n\r\n";
+    let (response, _) = serve(request, false, &[]);
+    let head = "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\
+                Access-Control-Allow-Origin: *\r\nAllow: GET\r\n";
     assert!(response.starts_with(head), "{response}");
 }

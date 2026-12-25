@@ -4,9 +4,10 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha2::Sha256;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::net::IpAddr;
 
+use super::{Request, Response};
 use crate::config::SecretKey;
 use crate::protocol::token::{TokenResult, check_ip_token};
 use crate::stream::Transport;
@@ -19,11 +20,8 @@ const MAX_BODY: u64 = 8192;
 /// How much of an oversized body is read and discarded before answering 413.
 const MAX_DRAIN: u64 = 64 * 1024;
 
-/// True if the request target addresses the IP check (`/ip`, optionally with
-/// a query string).
-pub fn matches(target: &str) -> bool {
-    target == "/ip" || target.starts_with("/ip?")
-}
+/// The type of the request body and of all answers with a body.
+const JSON: &str = "application/json";
 
 /// Answer one request to `/ip`, mirroring `POST /RMBTControlServer/ip` of the
 /// control server: the client's address as seen by this server, its IP
@@ -32,140 +30,95 @@ pub fn matches(target: &str) -> bool {
 /// The request may carry the speed-test `token`.  Its v1 part must then be
 /// valid for one of `keys`, and that key signs the answer, so that the control
 /// server which issued the token can verify the address; see
-/// `ip-signature.md`.  `--no-token-check` does not apply here.  Unknown request fields (e.g. `test_uuid`) are ignored.
+/// `ip-signature.md`.  `--no-token-check` does not apply here.  Unknown request
+/// fields (e.g. `test_uuid`) are ignored.
 ///
-/// `head` is the already-read request header block; `hsts` the HSTS header
-/// line to add (empty when disabled).  Returns a short summary for logging.
-#[expect(clippy::too_many_lines, reason = "to be split with the HTTP code")]
+/// Returns a short summary for logging.
 pub fn handle(
     client: &mut Transport,
-    head: &str,
-    hsts: &str,
+    request: &Request,
+    add_hsts: bool,
     keys: &[SecretKey],
     conn_id: usize,
 ) -> io::Result<String> {
-    let mut lines = head.split("\r\n");
-    let method = lines.next().unwrap_or("").split(' ').next().unwrap_or("");
-
-    let mut content_length: u64 = 0;
-    let mut content_type = "";
-    let mut chunked = false;
-    let mut origin = false;
-    let mut request_headers = "";
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
-            "content-length" => {
-                content_length = value.parse().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "bad Content-Length")
-                })?;
-            }
-            "content-type" => content_type = value,
-            "transfer-encoding" => chunked = value.to_ascii_lowercase().contains("chunked"),
-            "origin" => origin = true,
-            "access-control-request-headers" => request_headers = value,
-            _ => {}
-        }
-    }
-    // Browsers (e.g. the web client) call /ip cross-origin.
-    let cors = if origin {
-        "Access-Control-Allow-Origin: *\r\n"
-    } else {
-        ""
-    };
-
-    // Detail for the log line, e.g. "is_ipv4, key 'x', matching_ip=true, signed".
-    let mut note = None;
-    let (status, extra, body) = match method {
+    let method = request.method();
+    // The note is a detail for the log line, e.g. "is_ipv4, key 'x', matching_ip=true, signed".
+    let (response, note) = match method {
         "OPTIONS" => {
-            let extra = format!(
-                "Access-Control-Allow-Methods: POST, OPTIONS\r\n\
-                 Access-Control-Allow-Headers: {request_headers}\r\n\
-                 Access-Control-Max-Age: 1800\r\n"
-            );
-            ("200 OK", extra, String::new())
+            let headers = request.header("Access-Control-Request-Headers");
+            let response = Response::cross_origin(request, "200 OK")
+                .header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                .header("Access-Control-Allow-Headers", headers.unwrap_or(""))
+                .header("Access-Control-Max-Age", "1800");
+            (response, None)
         }
-        "POST" if chunked => (
-            "411 Length Required",
-            String::new(),
-            error_body("Content-Length required"),
-        ),
-        "POST" if content_length > MAX_BODY => {
-            // Discard (a bounded amount of) the unread body: closing a socket
-            // with pending input makes the OS send an RST, which can destroy
-            // the response before the client reads it.
-            io::copy(
-                &mut Read::take(&mut *client, content_length.min(MAX_DRAIN)),
-                &mut io::sink(),
-            )?;
-            (
-                "413 Content Too Large",
-                String::new(),
-                error_body("request body too large"),
-            )
+        "POST" => post(client, request, keys, conn_id)?,
+        _ => {
+            let response = Response::cross_origin(request, "405 Method Not Allowed");
+            (response.header("Allow", "POST, OPTIONS"), None)
         }
-        "POST" => {
-            let mut buf = Vec::new();
-            Read::take(&mut *client, content_length).read_to_end(&mut buf)?;
-            if (buf.len() as u64) < content_length {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "request body truncated",
-                ));
-            }
-            let public = client
-                .peer_addr()
-                .ok_or_else(|| io::Error::other("peer address unavailable"))?
-                .ip();
-            if is_json(content_type) {
-                match ip_response(&buf, public, keys, conn_id) {
-                    Ok(answer) => {
-                        note = Some(answer.note);
-                        ("200 OK", String::new(), answer.json)
-                    }
-                    Err((status, msg)) => (status, String::new(), error_body(&msg)),
-                }
-            } else {
-                (
-                    "415 Unsupported Media Type",
-                    "Accept: application/json\r\n".into(),
-                    error_body("Content-Type must be application/json"),
-                )
-            }
-        }
-        _ => (
-            "405 Method Not Allowed",
-            "Allow: POST, OPTIONS\r\n".into(),
-            String::new(),
-        ),
     };
-
-    let content_type = if body.is_empty() {
-        ""
-    } else {
-        "Content-Type: application/json\r\n"
-    };
-    let resp = format!(
-        "HTTP/1.1 {status}\r\n\
-         Connection: close\r\n\
-         {hsts}{cors}{extra}{content_type}\
-         Cache-Control: no-cache, no-store, max-age=0, must-revalidate\r\n\
-         Content-Length: {}\r\n\
-         \r\n\
-         {body}",
-        body.len(),
+    let response = response.header(
+        "Cache-Control",
+        "no-cache, no-store, max-age=0, must-revalidate",
     );
-    client.write_all(resp.as_bytes())?;
-    client.flush()?;
+    response.send(client, add_hsts)?;
 
-    let code = &status[..3];
+    let code = response.code();
     Ok(match note {
         Some(note) => format!("{method} /ip -> {code} ({note})"),
         None => format!("{method} /ip -> {code}"),
     })
+}
+
+/// Read the body of a `POST` and build the answer, with the note for the log if it succeeded.
+fn post(
+    client: &mut Transport,
+    request: &Request,
+    keys: &[SecretKey],
+    conn_id: usize,
+) -> io::Result<(Response, Option<String>)> {
+    // Browsers (e.g. the web client) call /ip cross-origin.
+    let respond = |status| Response::cross_origin(request, status);
+    let refuse = |status, message: &str| {
+        let response = respond(status).body(JSON, error_body(message));
+        Ok((response, None))
+    };
+
+    let mut encodings = request.headers("Transfer-Encoding");
+    if encodings.any(|encoding| encoding.to_ascii_lowercase().contains("chunked")) {
+        return refuse("411 Length Required", "Content-Length required");
+    }
+    let length = request.content_length()?;
+    if length > MAX_BODY {
+        // Discard (a bounded amount of) the unread body: closing a socket
+        // with pending input makes the OS send an RST, which can destroy
+        // the response before the client reads it.
+        io::copy(&mut client.take(length.min(MAX_DRAIN)), &mut io::sink())?;
+        return refuse("413 Content Too Large", "request body too large");
+    }
+
+    let mut body = Vec::new();
+    client.take(length).read_to_end(&mut body)?;
+    if (body.len() as u64) < length {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "request body truncated",
+        ));
+    }
+    let public = client
+        .peer_addr()
+        .ok_or_else(|| io::Error::other("peer address unavailable"))?
+        .ip();
+    if !request.header("Content-Type").is_some_and(is_json) {
+        let message = error_body("Content-Type must be application/json");
+        let response = respond("415 Unsupported Media Type").header("Accept", JSON);
+        return Ok((response.body(JSON, message), None));
+    }
+    match ip_response(&body, public, keys, conn_id) {
+        Ok(answer) => Ok((respond("200 OK").body(JSON, answer.json), Some(answer.note))),
+        Err((status, message)) => refuse(status, &message),
+    }
 }
 
 /// True for `application/json`, with or without parameters such as charset.
@@ -173,7 +126,7 @@ fn is_json(content_type: &str) -> bool {
     content_type
         .split(';')
         .next()
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case(JSON))
 }
 
 fn error_body(msg: &str) -> String {

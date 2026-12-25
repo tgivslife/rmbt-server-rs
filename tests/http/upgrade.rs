@@ -3,7 +3,8 @@ use std::net::TcpStream;
 use std::thread;
 
 use rmbt_server::config::constants::{GREETING, MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
-use rmbt_server::stream::{Stream, Transport, Upgrade, detect_and_upgrade};
+use rmbt_server::http::{Upgrade, detect_and_upgrade};
+use rmbt_server::stream::{Stream, Transport};
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
@@ -162,24 +163,35 @@ fn a_websocket_request_needs_a_key() {
     );
 }
 
-/// As in the original: the header is searched for as text, with exactly one space.
 #[test]
-fn an_upgrade_header_without_the_space_is_not_recognised() {
-    assert!(
-        serve("GET / HTTP/1.1\r\nUpgrade:RMBT\r\n\r\n", false, &[])
-            .0
-            .starts_with("HTTP/1.1 426 ")
-    );
-    // ... and is found inside any other header.
-    assert!(
-        serve(
-            "GET / HTTP/1.1\r\nX-Note: no upgrade: rmbt\r\n\r\n",
-            false,
-            &[]
-        )
-        .0
-        .starts_with("HTTP/1.1 101 ")
-    );
+fn the_upgrade_header_tells_the_protocol() {
+    let kind = |headers: &str| {
+        let request = format!("GET / HTTP/1.1\r\n{headers}\r\nSec-WebSocket-Key: a\r\n\r\n");
+        let (response, served) = serve(&request, false, &[]);
+        (response[9..12].to_string(), served.unwrap_or_default())
+    };
+    for (headers, expected) in [
+        ("Upgrade: RMBT", "raw"),
+        ("Upgrade:RMBT", "raw"),
+        ("UPGRADE: \t rmbt \t", "raw"),
+        ("Upgrade:WebSocket", "websocket"),
+        // A list has what the client likes best first.
+        ("Upgrade: h2c, websocket", "websocket"),
+        ("Upgrade: h2c\r\nUpgrade: RMBT/1.5", "raw"),
+        ("Upgrade: RMBT, websocket", "raw"),
+        ("Upgrade: websocket,RMBT", "websocket"),
+    ] {
+        assert_eq!(kind(headers), ("101".into(), expected.into()), "{headers}");
+    }
+    for headers in [
+        "X-Note: no upgrade: rmbt",
+        "X-Upgrade: websocket",
+        "Upgrade: h2c",
+        "Upgrade: websockets",
+        "Upgrade:",
+    ] {
+        assert_eq!(kind(headers), ("426".into(), String::new()), "{headers}");
+    }
 }
 
 #[test]

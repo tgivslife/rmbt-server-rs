@@ -1,6 +1,5 @@
 mod tcp;
 mod transport;
-mod websocket_upgrade;
 
 use std::io::{self, ErrorKind, IoSlice, Read, Write};
 use std::{iter, thread};
