@@ -31,6 +31,14 @@ impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The first `reason` counts.
+    fn end(&self, reason: &'static str) {
+        self.state().end_reason.get_or_insert(reason);
+        let _ = self.socket.shutdown(Shutdown::Both);
+        #[cfg(windows)]
+        cancel_waiting(&self.socket);
+    }
 }
 
 impl From<TcpStream> for Tcp {
@@ -69,7 +77,8 @@ impl Tcp {
         if let Err(e) = &result
             && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
         {
-            self.0.state().end_reason.get_or_insert("timeout");
+            // Really end it: TLS does not pass on the error of a write, and would go on.
+            self.0.end("timeout");
         }
         self.fail_if_ended()?;
         result
@@ -107,10 +116,7 @@ impl TcpHandle {
         let Some(tcp) = self.0.upgrade() else {
             return false;
         };
-        tcp.state().end_reason.get_or_insert(reason);
-        let _ = tcp.socket.shutdown(Shutdown::Both);
-        #[cfg(windows)]
-        cancel_waiting(&tcp.socket);
+        tcp.end(reason);
         true
     }
 

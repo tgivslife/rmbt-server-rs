@@ -1,6 +1,7 @@
-use std::io::{ErrorKind, IoSlice, Read, Write};
+use std::io::{self, ErrorKind, IoSlice, Read, Write};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use rmbt_server::config::constants::{MAX_HEAD_SIZE, MAX_WRITE_SIZE};
 use rmbt_server::stream::{Transport, canonical};
@@ -102,6 +103,36 @@ fn several_parts_are_written_at_once() {
         });
         assert!(got == all, "{over_tls} {size}");
     }
+}
+
+/// TLS keeps quiet about a write that failed, and tries again with the next one.
+#[test]
+fn after_a_timeout_a_tls_connection_does_not_go_on() {
+    let cert = TestCert::new();
+    let config = Arc::new(build_tls_config(cert.cert.path(), cert.key.path(), false).unwrap());
+    let (client, server) = tcp_pair();
+    server
+        .set_write_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let handshake = thread::spawn(move || {
+        let mut client = cert.client(client, &[&TLS13]);
+        client.flush().unwrap();
+        client.sock
+    });
+    let mut t = Transport::tls(server, config).unwrap();
+    let mut client = handshake.join().unwrap();
+    // The client does not read, so this times out once the buffers are full.
+    while t.tcp().end_reason().is_none() {
+        t.write_all(&[0; 16384]).unwrap();
+    }
+    assert_eq!(t.tcp().end_reason(), Some("timeout"));
+
+    // Now it does.
+    let client = thread::spawn(move || io::copy(&mut client, &mut io::sink()));
+    let error = t.write(&[0; 16384]).unwrap_err();
+    assert_eq!(error.to_string(), "ended by the server: timeout");
+    // The connection is over for the client, too, although `t` is still there.
+    client.join().unwrap().unwrap();
 }
 
 #[test]
