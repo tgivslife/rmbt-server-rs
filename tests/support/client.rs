@@ -59,9 +59,14 @@ impl<S: Read + Write> Client<S> {
     pub fn send_chunk(&mut self, size: usize, last: u8) {
         let mut chunk = vec![0x55; size];
         chunk[size - 1] = last;
+        self.send_data(&chunk);
+    }
+
+    /// Send data in one piece, over WebSocket as one message.
+    pub fn send_data(&mut self, data: &[u8]) {
         match self {
-            Client::Raw(c) => c.get_mut().write_all(&chunk).unwrap(),
-            Client::WebSocket(c) => c.send(Message::binary(chunk)).unwrap(),
+            Client::Raw(c) => c.get_mut().write_all(data).unwrap(),
+            Client::WebSocket(c) => c.send(Message::binary(data.to_vec())).unwrap(),
         }
     }
 

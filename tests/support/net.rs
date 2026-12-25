@@ -1,6 +1,6 @@
 //! Local connections and a throwaway certificate for the tests.
 
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,10 +48,7 @@ fn set_options(s: &TcpStream) {
 /// A raw stream on the server's side, and the client's socket.
 pub fn raw() -> (TcpStream, Stream) {
     let (client, server) = tcp_pair();
-    (
-        client,
-        Stream::Raw(BufReader::new(Transport::plain(server))),
-    )
+    (client, Stream::raw(Transport::plain(server)))
 }
 
 /// A WebSocket stream on the server's side, and the client's WebSocket.
@@ -60,7 +57,7 @@ pub fn websocket() -> (WebSocket<TcpStream>, Stream) {
     let server = WebSocket::from_raw_socket(Transport::plain(server), Role::Server, None);
     (
         WebSocket::from_raw_socket(client, Role::Client, None),
-        Stream::WebSocket(Box::new(server)),
+        Stream::websocket(server),
     )
 }
 

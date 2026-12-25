@@ -281,6 +281,46 @@ fn putnoresult_reports_only_the_end() {
     }
 }
 
+/// Where a chunk ends depends on the data alone, not on the messages it comes in.
+#[test]
+fn an_upload_may_come_in_pieces_of_any_size() {
+    let mut data = vec![0x55; 10 * 4096];
+    data[10 * 4096 - 1] = 0xFF;
+    for over_websocket in [false, true] {
+        for size in [1000, 4096, 5000, 3 * 4096, 10 * 4096] {
+            let (result, stats) = run(over_websocket, |c| {
+                command(c, "PUT");
+                assert_eq!(c.line(), "OK\n");
+                for piece in data.chunks(size) {
+                    c.send_data(piece);
+                }
+                while report(&c.line()).is_some() {}
+                quit(c);
+            });
+            assert!(result.is_ok(), "{size}");
+            assert_eq!(stats.upload_bytes, 10 * 4096, "{size}");
+        }
+    }
+}
+
+/// As in the original: what a message has after the last chunk is ignored.
+#[test]
+fn an_upload_ends_with_the_last_chunk() {
+    let mut data = vec![0x55; 5000];
+    data[4095] = 0xFF;
+    let (result, stats) = run(true, |c| {
+        for _ in 0..2 {
+            command(c, "PUTNORESULT");
+            assert_eq!(c.line(), "OK\n");
+            c.send_data(&data);
+            time(&c.line());
+        }
+        quit(c);
+    });
+    assert!(result.is_ok());
+    assert_eq!(stats.upload_bytes, 2 * 4096);
+}
+
 // ── Errors ──────────────────────────────────────────────────────────────────────
 
 #[test]

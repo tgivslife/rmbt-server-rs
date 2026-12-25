@@ -15,7 +15,7 @@ pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
 use tungstenite::protocol::frame::FrameHeader;
 use tungstenite::protocol::frame::coding::{Data, OpCode};
-use tungstenite::{Error, Message, WebSocket, error::ProtocolError};
+use tungstenite::{Bytes, Error, Message, WebSocket, error::ProtocolError};
 
 use crate::config::constants::{MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
 
@@ -30,12 +30,27 @@ pub enum Stream {
     /// Plain TCP or TLS — RMBT lines sent as raw bytes.
     Raw(BufReader<Transport>),
     /// WebSocket over TCP or TLS — RMBT lines sent as text/binary frames.
-    /// Boxed: `tungstenite::WebSocket` is far larger than `BufReader`, so keeping
-    /// it inline would size every `Stream` (including raw ones) to the WS variant.
-    WebSocket(Box<WebSocket<Transport>>),
+    WebSocket {
+        /// Boxed: `tungstenite::WebSocket` is far larger than `BufReader`, so keeping
+        /// it inline would size every `Stream` (including raw ones) to the WS variant.
+        socket: Box<WebSocket<Transport>>,
+        /// What the last message has beyond the chunk it was read for.
+        rest: Bytes,
+    },
 }
 
 impl Stream {
+    pub fn raw(transport: Transport) -> Self {
+        Stream::Raw(BufReader::new(transport))
+    }
+
+    pub fn websocket(socket: WebSocket<Transport>) -> Self {
+        Stream::WebSocket {
+            socket: Box::new(socket),
+            rest: Bytes::new(),
+        }
+    }
+
     /// Read one newline-terminated protocol line (newline is stripped).
     /// Returns an error on EOF or if the line exceeds `MAX_LINE_LENGTH`.
     pub fn read_line(&mut self) -> io::Result<String> {
@@ -70,7 +85,9 @@ impl Stream {
                     io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in line")
                 })
             }
-            Stream::WebSocket(ws) => {
+            Stream::WebSocket { socket: ws, rest } => {
+                // A line is a message of its own, so this came after the last chunk of an upload.
+                rest.clear();
                 // WebSocket frames arrive complete; keep reading until we get a
                 // text or binary frame (skip control frames like Ping/Pong).
                 loop {
@@ -110,7 +127,9 @@ impl Stream {
     pub fn write_line(&mut self, line: &str) -> io::Result<()> {
         match self {
             Stream::Raw(br) => br.get_mut().write_all(line.as_bytes()),
-            Stream::WebSocket(ws) => ws.send(Message::text(line)).map_err(websocket_error),
+            Stream::WebSocket { socket, .. } => {
+                socket.send(Message::text(line)).map_err(websocket_error)
+            }
         }
     }
 
@@ -118,9 +137,9 @@ impl Stream {
     /// the head of a binary message over WebSocket, otherwise nothing.
     pub fn start_chunks(&mut self, size: usize) -> io::Result<Vec<u8>> {
         let mut head = Vec::new();
-        if let Stream::WebSocket(ws) = self {
+        if let Stream::WebSocket { socket, .. } = self {
             // The chunks go past the WebSocket's own buffer.
-            ws.flush().map_err(websocket_error)?;
+            socket.flush().map_err(websocket_error)?;
             let binary = FrameHeader {
                 opcode: OpCode::Data(Data::Binary),
                 ..FrameHeader::default()
@@ -136,7 +155,7 @@ impl Stream {
     pub fn write_chunks(&mut self, mut parts: &mut [IoSlice<'_>]) -> io::Result<()> {
         let transport = match self {
             Stream::Raw(br) => br.get_mut(),
-            Stream::WebSocket(ws) => ws.get_mut(),
+            Stream::WebSocket { socket, .. } => socket.get_mut(),
         };
         // Leaves out empty parts.
         IoSlice::advance_slices(&mut parts, 0);
@@ -151,68 +170,42 @@ impl Stream {
         Ok(())
     }
 
-    /// Read exactly `buf.len()` bytes from the underlying transport.
-    /// For WebSocket this reassembles frames until the buffer is full.
+    /// Read exactly `buf.len()` bytes, whatever the WebSocket messages they come in. What the
+    /// last one has beyond that is kept for the next call.
     pub fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
         match self {
             Stream::Raw(br) => br.read_exact(buf),
-            Stream::WebSocket(ws) => {
+            Stream::WebSocket { socket, rest } => {
                 let mut filled = 0;
                 while filled < buf.len() {
-                    match ws.read() {
-                        Ok(Message::Binary(b)) => {
-                            let n = b.len().min(buf.len() - filled);
-                            buf[filled..filled + n].copy_from_slice(&b[..n]);
-                            filled += n;
+                    if rest.is_empty() {
+                        match socket.read() {
+                            Ok(data @ (Message::Binary(_) | Message::Text(_))) => {
+                                *rest = data.into_data();
+                            }
+                            Ok(Message::Close(_)) => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::ConnectionReset,
+                                    "ws close",
+                                ));
+                            }
+                            Ok(_) => {} // ping/pong/continuation
+                            Err(e) => return Err(websocket_error(e)),
                         }
-                        Ok(Message::Text(t)) => {
-                            let b = t.as_bytes();
-                            let n = b.len().min(buf.len() - filled);
-                            buf[filled..filled + n].copy_from_slice(&b[..n]);
-                            filled += n;
-                        }
-                        Ok(Message::Close(_)) => {
-                            return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
-                        }
-                        Ok(_) => {} // ping/pong/continuation
-                        Err(e) => return Err(websocket_error(e)),
                     }
+                    let n = rest.len().min(buf.len() - filled);
+                    buf[filled..filled + n].copy_from_slice(&rest.split_to(n));
+                    filled += n;
                 }
                 Ok(())
             }
         }
     }
 
-    /// Non-exact read — returns however many bytes arrived.
-    /// Used for upload (PUT/PUTNORESULT) where the caller accumulates.
-    pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Stream::Raw(br) => br.read(buf),
-            Stream::WebSocket(ws) => loop {
-                match ws.read() {
-                    Ok(Message::Binary(b)) => {
-                        let n = b.len().min(buf.len());
-                        buf[..n].copy_from_slice(&b[..n]);
-                        return Ok(n);
-                    }
-                    Ok(Message::Text(t)) => {
-                        let bytes = t.as_bytes();
-                        let n = bytes.len().min(buf.len());
-                        buf[..n].copy_from_slice(&bytes[..n]);
-                        return Ok(n);
-                    }
-                    Ok(Message::Close(_)) => return Ok(0),
-                    Ok(_) => {} // ping/pong/continuation
-                    Err(e) => return Err(websocket_error(e)),
-                }
-            },
-        }
-    }
-
     /// Accept WebSocket messages with a whole chunk from now on, not only lines.
     pub fn allow_chunks(&mut self) {
-        if let Stream::WebSocket(ws) = self {
-            ws.set_config(|config| {
+        if let Stream::WebSocket { socket, .. } = self {
+            socket.set_config(|config| {
                 config.max_message_size = Some(MAX_CHUNK_SIZE as usize);
                 config.max_frame_size = Some(MAX_CHUNK_SIZE as usize);
             });
@@ -222,7 +215,7 @@ impl Stream {
     pub fn kind_name(&self) -> &'static str {
         match self {
             Stream::Raw(_) => "raw",
-            Stream::WebSocket(_) => "websocket",
+            Stream::WebSocket { .. } => "websocket",
         }
     }
 
@@ -239,7 +232,7 @@ impl Stream {
     fn transport(&self) -> &Transport {
         match self {
             Stream::Raw(br) => br.get_ref(),
-            Stream::WebSocket(ws) => ws.get_ref(),
+            Stream::WebSocket { socket, .. } => socket.get_ref(),
         }
     }
 }

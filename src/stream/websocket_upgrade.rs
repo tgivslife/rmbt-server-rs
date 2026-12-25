@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use log::debug;
 use sha1::{Digest, Sha1};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use tungstenite::WebSocket;
 use tungstenite::protocol::{Role, WebSocketConfig};
 
@@ -105,7 +105,7 @@ pub fn detect_and_upgrade(
              {hsts}\r\n"
         );
         transport.write_all(resp.as_bytes())?;
-        Ok(Upgrade::Rmbt(Stream::Raw(BufReader::new(transport))))
+        Ok(Upgrade::Rmbt(Stream::raw(transport)))
     } else {
         debug!("no recognized Upgrade header; request: {}", req.trim_end());
         // Browser or health-check request with no Upgrade header.
@@ -176,5 +176,5 @@ fn websocket_handshake(mut transport: Transport, request: &str, hsts: &str) -> i
         .max_message_size(Some(MAX_LINE_LENGTH))
         .max_frame_size(Some(MAX_LINE_LENGTH));
     let ws = WebSocket::from_raw_socket(transport, Role::Server, Some(config));
-    Ok(Stream::WebSocket(Box::new(ws)))
+    Ok(Stream::websocket(ws))
 }

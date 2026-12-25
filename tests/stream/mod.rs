@@ -137,15 +137,24 @@ fn websocket_chunks_are_joined_from_frames() {
     assert_eq!(buf, [1, 1, 1, b'a', b'b', 2, 2, 2]);
 }
 
-/// As in the original: what a frame holds beyond the chunk being read is lost.
 #[test]
-fn websocket_data_beyond_the_chunk_is_dropped() {
+fn websocket_data_beyond_the_chunk_belongs_to_the_next() {
     let (mut client, mut s) = websocket();
-    client.send(Message::binary(&b"12345678"[..])).unwrap();
-    client.send(Message::binary(&b"next"[..])).unwrap();
     let mut buf = [0u8; 4];
+    client.send(Message::binary(&b"1234567890"[..])).unwrap();
+    client.send(Message::text("abcdef")).unwrap();
+    for chunk in [b"1234", b"5678", b"90ab", b"cdef"] {
+        s.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, chunk);
+    }
+
+    // But not to a line, which is always a message of its own, nor to what follows it.
+    client.send(Message::binary(&b"12345"[..])).unwrap();
+    client.send(Message::text("PING\n")).unwrap();
+    client.send(Message::binary(&b"next"[..])).unwrap();
     s.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"1234");
+    assert_eq!(s.read_line().unwrap(), "PING");
     s.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"next");
 }
@@ -165,24 +174,13 @@ fn websocket_close_ends_the_stream() {
         s.read_exact(&mut [0u8; 4]).unwrap_err().kind(),
         ErrorKind::ConnectionReset
     );
-
-    // The plain read reports it as the end of the data instead.
-    let (mut client, mut s) = websocket();
-    client.send(Message::binary(&b"abc"[..])).unwrap();
-    client.close(None).unwrap();
-    let mut buf = [0u8; 8];
-    assert_eq!(s.read(&mut buf).unwrap(), 3);
-    assert_eq!(s.read(&mut buf).unwrap(), 0);
 }
 
 /// Many clients just leave, without the closing message.
 #[test]
 fn a_lost_websocket_connection_is_reported_as_such() {
-    let reads: [fn(&mut Stream) -> io::Result<()>; 3] = [
-        |s| s.read_line().map(drop),
-        |s| s.read_exact(&mut [0; 4]),
-        |s| s.read(&mut [0; 4]).map(drop),
-    ];
+    let reads: [fn(&mut Stream) -> io::Result<()>; 2] =
+        [|s| s.read_line().map(drop), |s| s.read_exact(&mut [0; 4])];
     for read in reads {
         let (client, mut s) = websocket();
         drop(client);
