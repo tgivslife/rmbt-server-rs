@@ -163,6 +163,26 @@ fn a_free_worker_takes_the_next_connection() {
     }
 }
 
+/// Whoever is waiting by then does not need another client to come before the server notices.
+#[cfg(unix)]
+#[test]
+fn a_server_out_of_open_files_goes_on_later() {
+    let mut p = Program::start_with_open_files(20, &[]);
+    let silent: Vec<_> = (0..25).map(|_| connect(p.tcp)).collect();
+    let mut waiting = connect(p.tcp);
+    waiting.write_all(GET_VERSION.as_bytes()).unwrap();
+    assert!(p.logged("accept error: "));
+    // It keeps trying, but says so only once.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let errors = p.log().iter().filter(|l| l.contains("accept error"));
+    assert_eq!(errors.count(), 1);
+
+    drop(silent);
+    let mut answer = String::new();
+    waiting.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+}
+
 #[test]
 fn a_full_queue_refuses_connections() {
     let mut p = Program::start(&["-t", "1", "-log", "info"]);

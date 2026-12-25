@@ -6,6 +6,7 @@ use mio::net::TcpListener as MioListener;
 use mio::{Events, Interest, Poll, Token};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
+use std::mem;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
@@ -259,6 +260,9 @@ impl Server {
 
         let mut conn_id = 0usize;
         let mut last_check = Instant::now();
+        // The listeners whose last accept failed, which are tried again without an event: there
+        // is only one for new connections, not for those that are waiting already.
+        let mut failed = vec![false; mio_listeners.len()];
 
         loop {
             // Block until a connection arrives or the timeout for the checks fires.
@@ -283,8 +287,11 @@ impl Server {
                 }
             }
 
-            for event in &events {
-                let (listener, is_tls) = &mio_listeners[event.token().0];
+            for (i, (listener, is_tls)) in mio_listeners.iter().enumerate() {
+                let failed_before = mem::take(&mut failed[i]);
+                if !failed_before && !events.iter().any(|event| event.token().0 == i) {
+                    continue;
+                }
 
                 // Drain all pending connections on this listener before sleeping again.
                 loop {
@@ -320,8 +327,13 @@ impl Server {
                             }
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        // Such as too many open files. Until enough are closed it fails again
+                        // and again, but is only logged once.
                         Err(e) => {
-                            error!("accept error: {e}");
+                            if !failed_before {
+                                error!("accept error: {e}");
+                            }
+                            failed[i] = true;
                             break;
                         }
                     }

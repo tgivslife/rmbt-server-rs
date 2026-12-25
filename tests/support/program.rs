@@ -61,9 +61,25 @@ impl Program {
     /// Start with a TCP and a TLS address, 4 workers, the key `new-secret` (label `new`), and
     /// `extra`, which may override these. Returns once it is ready for connections.
     pub fn start(extra: &[&str]) -> Self {
+        Self::start_as(|| Command::new(PROGRAM), extra)
+    }
+
+    /// The same, but it can have no more than `limit` files and connections open.
+    #[cfg(unix)]
+    pub fn start_with_open_files(limit: u32, extra: &[&str]) -> Self {
+        let limited = format!("ulimit -n {limit} && exec \"$0\" \"$@\"");
+        let command = || {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", &limited, PROGRAM]);
+            shell
+        };
+        Self::start_as(command, extra)
+    }
+
+    fn start_as(command: impl Fn() -> Command, extra: &[&str]) -> Self {
         // Another test may take a free port first, so try again.
         for _ in 0..5 {
-            let mut program = Self::spawn(extra);
+            let mut program = Self::spawn(command(), extra);
             if program.logged("ready for connections") {
                 return program;
             }
@@ -72,11 +88,11 @@ impl Program {
         panic!("the program does not start");
     }
 
-    fn spawn(extra: &[&str]) -> Self {
+    fn spawn(mut command: Command, extra: &[&str]) -> Self {
         let (tcp, tls) = (free_addr(), free_addr());
         let cert = TestCert::new();
         let keys = TempFile::new("old-secret old\nnew-secret new\n");
-        let mut child = Command::new(PROGRAM)
+        let mut child = command
             .args([
                 "-l",
                 &tcp.to_string(),
@@ -127,8 +143,9 @@ impl Program {
         true
     }
 
-    /// The lines of the log that `logged` has read so far.
-    pub fn log(&self) -> &[String] {
+    /// The lines of the log so far.
+    pub fn log(&mut self) -> &[String] {
+        self.log.extend(self.lines.try_iter());
         &self.log
     }
 
