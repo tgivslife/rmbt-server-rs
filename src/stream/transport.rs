@@ -1,10 +1,11 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use rustls::ServerConnection;
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::config::constants::{MAX_HEAD_SIZE, MAX_WRITE_SIZE};
 use crate::stream::Tcp;
 
 /// Unified transport layer: either a plain TCP socket or a TLS-wrapped socket.
@@ -29,6 +30,9 @@ impl Transport {
     pub fn tls(tcp: impl Into<Tcp>, tls_cfg: Arc<rustls::ServerConfig>) -> io::Result<Self> {
         let mut tcp = tcp.into();
         let mut conn = ServerConnection::new(tls_cfg).map_err(io::Error::other)?;
+        // By default it is 64 KiB. Then a chunk of that size would not go out at once over
+        // WebSocket: the last few bytes would need a write of their own.
+        conn.set_buffer_limit(Some(MAX_WRITE_SIZE + MAX_HEAD_SIZE));
         conn.complete_io(&mut tcp)?;
         Ok(Transport::Tls(Box::new(rustls::StreamOwned::new(
             conn, tcp,
@@ -78,6 +82,13 @@ impl Write for Transport {
         match self {
             Transport::Plain(s) => s.write(buf),
             Transport::Tls(s) => s.write(buf),
+        }
+    }
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Transport::Plain(s) => s.write_vectored(bufs),
+            // `StreamOwned` would write only the first part, the borrowed `Stream` writes them all.
+            Transport::Tls(s) => rustls::Stream::new(&mut s.conn, &mut s.sock).write_vectored(bufs),
         }
     }
     fn flush(&mut self) -> io::Result<()> {

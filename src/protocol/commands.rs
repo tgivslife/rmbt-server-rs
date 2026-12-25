@@ -5,9 +5,10 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crate::config::constants::{
-    CHUNK_SIZE, MAX_CHUNK_SIZE, MAX_CHUNKS, MAX_SECONDS, MIN_CHUNK_SIZE, RANDOM_CHUNK,
+    CHUNK_SIZE, MAX_CHUNK_SIZE, MAX_CHUNKS, MAX_SECONDS, MIN_CHUNK_SIZE,
 };
 use crate::events::ConnStats;
+use crate::protocol::chunks::{ChunkSender, chunks_per_write};
 use crate::stream::Stream;
 
 const ACCEPT_LINE: &str = "ACCEPT GETCHUNKS GETTIME PUT PUTNORESULT PING QUIT\n";
@@ -146,38 +147,8 @@ fn handle_gettime(
         }
     };
 
-    let max_ns = u128::from(seconds) * 1_000_000_000;
-    let start = Instant::now();
-
-    // Pre-allocate once from the shared random buffer; mutate the terminal
-    // byte in-place on each iteration instead of re-allocating a new Vec.
-    let mut buf = RANDOM_CHUNK[..*chunk_size].to_vec();
-    let mut bytes_sent = 0u64;
-
-    loop {
-        let elapsed_ns = start.elapsed().as_nanos();
-        let terminal = elapsed_ns >= max_ns;
-        buf[*chunk_size - 1] = if terminal { 0xFF } else { 0x00 };
-        stream.write_all(&buf)?;
-        bytes_sent += *chunk_size as u64;
-        if terminal {
-            break;
-        }
-    }
-    // Record server-side download throughput (send duration, before the client ACK).
-    stats.add_download(bytes_sent, start.elapsed().as_nanos());
-
-    // Wait for client acknowledgement.
-    let ack = stream.read_line()?;
-    if ack.trim() != "OK" {
-        stream.write_line("ERR\n")?;
-        return Ok(());
-    }
-
-    // Report the total elapsed time.
-    let total_ns = start.elapsed().as_nanos();
-    stream.write_line(&format!("TIME {total_ns}\n"))?;
-    Ok(())
+    let time = Duration::from_secs(u64::from(seconds));
+    download(stream, *chunk_size, Length::Time(time), stats)
 }
 
 // ─── GETCHUNKS ───────────────────────────────────────────────────────────────
@@ -212,28 +183,56 @@ fn handle_getchunks(
         }
     };
 
+    download(stream, *chunk_size, Length::Chunks(count as usize), stats)
+}
+
+/// When a download is over.
+#[derive(Clone, Copy)]
+enum Length {
+    Time(Duration),
+    Chunks(usize),
+}
+
+/// Send random chunks of `size` bytes. The last one is marked with the termination byte 0xFF.
+/// Wait for the client's "OK", then send `TIME <nanoseconds>`.
+fn download(
+    stream: &mut Stream,
+    size: usize,
+    length: Length,
+    stats: &mut ConnStats,
+) -> io::Result<()> {
+    let mut chunks = ChunkSender::new(stream, size)?;
     let start = Instant::now();
-    let mut buf = RANDOM_CHUNK[..*chunk_size].to_vec();
-
-    for i in 1..=count {
-        let terminal = i == count;
-        buf[*chunk_size - 1] = if terminal { 0xFF } else { 0x00 };
-        stream.write_all(&buf)?;
+    let mut sent = 0;
+    let mut bytes_sent = 0u64;
+    loop {
+        let elapsed = start.elapsed();
+        let left = match length {
+            Length::Time(time) if elapsed >= time => 1,
+            Length::Time(_) => usize::MAX,
+            Length::Chunks(count) => count - sent,
+        };
+        let count = chunks_per_write(chunks.size_with_head(), bytes_sent, elapsed).min(left);
+        chunks.send(count, count == left)?;
+        sent += count;
+        bytes_sent += count as u64 * size as u64;
+        if count == left {
+            break;
+        }
     }
-    stats.add_download(
-        u64::from(count) * *chunk_size as u64,
-        start.elapsed().as_nanos(),
-    );
+    // Record server-side download throughput (send duration, before the client ACK).
+    stats.add_download(bytes_sent, start.elapsed().as_nanos());
 
+    // Wait for client acknowledgement.
     let ack = stream.read_line()?;
     if ack.trim() != "OK" {
         stream.write_line("ERR\n")?;
         return Ok(());
     }
 
+    // Report the total elapsed time.
     let total_ns = start.elapsed().as_nanos();
-    stream.write_line(&format!("TIME {total_ns}\n"))?;
-    Ok(())
+    stream.write_line(&format!("TIME {total_ns}\n"))
 }
 
 // ─── PUT / PUTNORESULT ───────────────────────────────────────────────────────

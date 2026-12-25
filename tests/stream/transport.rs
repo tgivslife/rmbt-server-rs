@@ -1,7 +1,8 @@
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, IoSlice, Read, Write};
 use std::sync::Arc;
 use std::thread;
 
+use rmbt_server::config::constants::{MAX_HEAD_SIZE, MAX_WRITE_SIZE};
 use rmbt_server::stream::{Transport, canonical};
 use rmbt_server::tls::build_tls_config;
 use rustls::version::TLS13;
@@ -68,6 +69,39 @@ fn end_of_tls_stream(close: bool) -> Result<Vec<u8>, ErrorKind> {
 fn close_ends_a_tls_stream_cleanly() {
     assert_eq!(end_of_tls_stream(true), Ok(b"done".to_vec()));
     assert_eq!(end_of_tls_stream(false), Err(ErrorKind::UnexpectedEof));
+}
+
+/// Otherwise each part would become a TLS record of its own.
+#[test]
+fn several_parts_are_written_at_once() {
+    let cert = TestCert::new();
+    let config = Arc::new(build_tls_config(cert.cert.path(), cert.key.path(), false).unwrap());
+    // The last is the most a download writes at once, with the head of a WebSocket message.
+    for (over_tls, size) in [(false, 30_000), (true, 30_000), (true, MAX_WRITE_SIZE)] {
+        let (head, data, last) = (vec![1; MAX_HEAD_SIZE], vec![2; size - 1], vec![3; 1]);
+        let all = [&head[..], &data, &last].concat();
+        let (mut client, server) = tcp_pair();
+        let mut got = vec![0; all.len()];
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let mut t = if over_tls {
+                    Transport::tls(server, config.clone()).unwrap()
+                } else {
+                    Transport::plain(server)
+                };
+                let parts = [&head, &data, &last].map(|part| IoSlice::new(part));
+                t.write_vectored(&parts).unwrap()
+            });
+            let read = if over_tls {
+                cert.client(client, &[&TLS13]).read_exact(&mut got)
+            } else {
+                client.read_exact(&mut got)
+            };
+            assert_eq!(writer.join().unwrap(), all.len());
+            read.unwrap();
+        });
+        assert!(got == all, "{over_tls} {size}");
+    }
 }
 
 #[test]

@@ -85,6 +85,33 @@ fn a_measurement_over_tcp_and_tls() {
     }
 }
 
+/// Small chunks go out several at a time, large ones in parts.
+#[test]
+fn downloads_over_tls_arrive_whole() {
+    let p = Program::start(&["--no-token-check"]);
+    for over_websocket in [false, true] {
+        for version in [&TLS12, &TLS13] {
+            let tls = p.cert.client(connect(p.tls), &[version]);
+            let mut c = Client::connect(tls, over_websocket);
+            assert_eq!(c.line(), GREETING);
+            assert_eq!(c.line(), "ACCEPT TOKEN QUIT\n");
+            c.send("TOKEN x");
+            assert_eq!(c.line(), "OK\n");
+            assert_eq!(c.line(), "CHUNKSIZE 4096 4096 4194304\n");
+            for (count, size) in [(100, 4096), (10, 40_000), (3, 4_194_304)] {
+                assert_eq!(c.line(), ACCEPT);
+                c.send(&format!("GETCHUNKS {count} {size}"));
+                for n in 1..=count {
+                    let last = if n == count { 0xFF } else { 0x00 };
+                    assert_eq!(c.chunk(size)[size - 1], last, "chunk {n} of {size}");
+                }
+                c.send("OK");
+                assert!(c.line().starts_with("TIME "));
+            }
+        }
+    }
+}
+
 #[test]
 fn several_clients_at_once() {
     let p = Program::start(&[]);

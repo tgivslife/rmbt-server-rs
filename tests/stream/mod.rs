@@ -2,10 +2,10 @@ mod tcp;
 mod transport;
 mod websocket_upgrade;
 
-use std::io::{self, ErrorKind, Read, Write};
-use std::iter;
+use std::io::{self, ErrorKind, IoSlice, Read, Write};
+use std::{iter, thread};
 
-use rmbt_server::config::constants::MAX_LINE_LENGTH;
+use rmbt_server::config::constants::{MAX_HEAD_SIZE, MAX_LINE_LENGTH};
 use rmbt_server::stream::Stream;
 use tungstenite::Message;
 
@@ -75,7 +75,9 @@ fn raw_data_after_a_line_is_kept() {
 fn raw_writes_bytes_as_they_are() {
     let (mut client, mut s) = raw();
     s.write_line("OK\n").unwrap();
-    s.write_all(&[0x00, 0xFF]).unwrap();
+    assert_eq!(s.start_chunks(2).unwrap(), b"");
+    let mut parts = [&[][..], &[0x00], &[], &[0xFF]].map(IoSlice::new);
+    s.write_chunks(&mut parts).unwrap();
     drop(s);
     let mut got = Vec::new();
     client.read_to_end(&mut got).unwrap();
@@ -85,21 +87,26 @@ fn raw_writes_bytes_as_they_are() {
 // ── WebSocket ───────────────────────────────────────────────────────────────────
 
 #[test]
-fn websocket_frame_type_depends_on_the_length() {
+fn websocket_lines_are_text_and_chunks_binary() {
     let (mut client, mut s) = websocket();
-    for (len, binary) in [
-        (1, true),
-        (2, false),
-        (4093, false),
-        (4094, true),
-        (4096, true),
-    ] {
-        s.write_all(&vec![b'a'; len]).unwrap();
-        let msg = client.read().unwrap();
-        assert_eq!(
-            (msg.len(), msg.is_binary(), msg.is_text()),
-            (len, binary, !binary)
-        );
+    for size in [4096, 65_535, 65_536, 4_194_304] {
+        s.write_line("OK\n").unwrap();
+        assert_eq!(client.read().unwrap(), Message::text("OK\n"));
+
+        let head = s.start_chunks(size).unwrap();
+        assert!(head.len() <= MAX_HEAD_SIZE, "{}", head.len());
+        let chunk = vec![b'a'; size];
+        thread::scope(|scope| {
+            // Two chunks in one write are still two messages.
+            scope.spawn(|| {
+                let mut parts = [&head, &chunk, &head, &chunk].map(|p| IoSlice::new(p));
+                s.write_chunks(&mut parts).unwrap();
+            });
+            for _ in 0..2 {
+                let same = client.read().unwrap() == Message::binary(chunk.clone());
+                assert!(same, "{size}");
+            }
+        });
     }
 }
 
@@ -184,7 +191,7 @@ fn a_lost_websocket_connection_is_reported_as_such() {
 
     let (client, mut s) = websocket();
     drop(client);
-    let error = iter::repeat_with(|| s.write_all(&[0; 4096]))
+    let error = iter::repeat_with(|| s.write_chunks(&mut [IoSlice::new(&[0; 4096])]))
         .find_map(Result::err)
         .unwrap();
     // Which one depends on the system.

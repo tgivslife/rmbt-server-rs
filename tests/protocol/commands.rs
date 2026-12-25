@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{self, ErrorKind};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -177,21 +178,40 @@ fn a_chunk_size_stays_for_the_next_commands() {
     assert!(result.is_ok());
 }
 
-/// As in the original, though the specification asks for data that does not compress: every
-/// chunk repeats the same bytes.
+/// Within 2 MiB, not even a small part of it comes twice, so there is nothing to compress.
 #[test]
-fn every_chunk_carries_the_same_bytes() {
+fn a_download_does_not_repeat_its_data() {
+    for over_websocket in [false, true] {
+        let (result, _) = run(over_websocket, |c| {
+            for (count, size) in [(500, 4096), (40, 50_000), (2, 1_000_000)] {
+                command(c, &format!("GETCHUNKS {count} {size}"));
+                let mut seen = HashSet::new();
+                for chunk in download(c, size) {
+                    for part in chunk[..size - 1].as_chunks::<8>().0 {
+                        assert!(seen.insert(*part), "{count} chunks of {size}");
+                    }
+                }
+                c.send("OK");
+                time(&c.line());
+            }
+            quit(c);
+        });
+        assert!(result.is_ok());
+    }
+}
+
+/// Neither do two downloads start with the same.
+#[test]
+fn downloads_differ_from_each_other() {
     let (result, _) = run(false, |c| {
-        command(c, "GETCHUNKS 3");
-        let chunks = download(c, 4096);
-        assert!(chunks[0].iter().any(|b| *b != chunks[0][0]));
-        assert!(
-            chunks
-                .iter()
-                .all(|chunk| chunk[..4095] == chunks[0][..4095])
-        );
-        c.send("OK");
-        time(&c.line());
+        let mut starts = HashSet::new();
+        for _ in 0..10 {
+            command(c, "GETCHUNKS 1");
+            starts.insert(download(c, 4096).remove(0));
+            c.send("OK");
+            time(&c.line());
+        }
+        assert_eq!(starts.len(), 10);
         quit(c);
     });
     assert!(result.is_ok());

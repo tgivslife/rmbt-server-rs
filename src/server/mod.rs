@@ -21,6 +21,7 @@ use crate::config::parser::read_secret_keys;
 use crate::config::{Config, SecretKey};
 use crate::events::{ConnStats, EventSink};
 use crate::protocol::{
+    chunks,
     commands::run_commands,
     greeting::{Greeting, run_greeting},
 };
@@ -177,6 +178,7 @@ impl Server {
         }
 
         // ── Spawn worker thread pool ──────────────────────────────────────────
+        chunks::prepare();
         let ctx = WorkerCtx {
             config: Arc::new(config),
             keys: Arc::new(keys),

@@ -12,7 +12,9 @@ pub use tcp::{Tcp, TcpHandle};
 pub use transport::{Transport, canonical};
 pub use websocket_upgrade::{Upgrade, detect_and_upgrade};
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
+use tungstenite::protocol::frame::FrameHeader;
+use tungstenite::protocol::frame::coding::{Data, OpCode};
 use tungstenite::{Error, Message, WebSocket, error::ProtocolError};
 
 use crate::config::constants::{MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
@@ -104,29 +106,49 @@ impl Stream {
         }
     }
 
-    /// Write all bytes; for WebSocket, uses Binary framing for chunk data and
-    /// Text framing for short protocol lines — matching the C reference's logic
-    /// (Binary if len < 2 or len > CHUNK_SIZE-3, else Text).
-    pub fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
-        use crate::config::constants::CHUNK_SIZE;
+    /// Write a protocol line, over WebSocket as a text message.
+    pub fn write_line(&mut self, line: &str) -> io::Result<()> {
         match self {
-            Stream::Raw(br) => br.get_mut().write_all(data),
-            Stream::WebSocket(ws) => {
-                let msg = if data.len() < 2 || data.len() > CHUNK_SIZE - 3 {
-                    Message::Binary(data.to_vec().into())
-                } else {
-                    Message::Text(String::from_utf8_lossy(data).to_string().into())
-                };
-                ws.send(msg).map_err(websocket_error)?;
-                ws.flush().map_err(websocket_error)
-            }
+            Stream::Raw(br) => br.get_mut().write_all(line.as_bytes()),
+            Stream::WebSocket(ws) => ws.send(Message::text(line)).map_err(websocket_error),
         }
     }
 
-    /// Write a UTF-8 string (protocol line).
-    #[inline]
-    pub fn write_line(&mut self, s: &str) -> io::Result<()> {
-        self.write_all(s.as_bytes())
+    /// Get ready for `write_chunks`. Returns what has to come before each chunk of `size` bytes:
+    /// the head of a binary message over WebSocket, otherwise nothing.
+    pub fn start_chunks(&mut self, size: usize) -> io::Result<Vec<u8>> {
+        let mut head = Vec::new();
+        if let Stream::WebSocket(ws) = self {
+            // The chunks go past the WebSocket's own buffer.
+            ws.flush().map_err(websocket_error)?;
+            let binary = FrameHeader {
+                opcode: OpCode::Data(Data::Binary),
+                ..FrameHeader::default()
+            };
+            binary
+                .format(size as u64, &mut head)
+                .map_err(websocket_error)?;
+        }
+        Ok(head)
+    }
+
+    /// Write `parts`, which together are whole chunks with their heads, as one piece.
+    pub fn write_chunks(&mut self, mut parts: &mut [IoSlice<'_>]) -> io::Result<()> {
+        let transport = match self {
+            Stream::Raw(br) => br.get_mut(),
+            Stream::WebSocket(ws) => ws.get_mut(),
+        };
+        // Leaves out empty parts.
+        IoSlice::advance_slices(&mut parts, 0);
+        while !parts.is_empty() {
+            match transport.write_vectored(parts) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => IoSlice::advance_slices(&mut parts, written),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Read exactly `buf.len()` bytes from the underlying transport.

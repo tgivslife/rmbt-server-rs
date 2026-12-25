@@ -2,8 +2,6 @@
 
 // Protocol constants matching the RMBT specification and the C reference (config.h).
 
-use std::sync::LazyLock;
-
 /// Version string sent to clients in the greeting line.
 ///
 /// The version is resolved at build time (see `build.rs`): "0.0.0-dev" for
@@ -28,6 +26,12 @@ pub const MIN_CHUNK_SIZE: u32 = 4096;
 
 /// Maximum chunk size a client may request (4 MiB).
 pub const MAX_CHUNK_SIZE: u32 = 4_194_304;
+
+/// The most that a download hands over in one write, unless a single chunk is larger.
+pub const MAX_WRITE_SIZE: usize = 64 * 1024;
+
+/// The most that the head of a WebSocket message from the server takes.
+pub const MAX_HEAD_SIZE: usize = 10;
 
 /// Maximum number of chunks for a GETCHUNKS command (~1.2 GiB at 4 KiB).
 pub const MAX_CHUNKS: u32 = 300_000;
@@ -72,21 +76,3 @@ pub const MAX_ACCEPT_EARLY: i64 = 20;
 
 /// Token time window: how many seconds late a client may still connect.
 pub const MAX_ACCEPT_LATE: i64 = 90;
-
-// ─── Pre-allocated random chunk buffers ──────────────────────────────────────
-//
-// Download tests send random-filled byte slices. We pre-allocate one buffer at
-// MAX_CHUNK_SIZE filled with pseudo-random bytes and serve slices from it so
-// that handler code never allocates on the hot path.
-//
-// RMBT last-byte convention:
-//   0x00 → non-terminal chunk (more data follows)
-//   0xFF → terminal chunk     (end of this transfer)
-
-/// A `MAX_CHUNK_SIZE` buffer of pseudo-random bytes used for all downloads.
-/// The last byte is always overwritten per-chunk to 0x00 or 0xFF.
-pub static RANDOM_CHUNK: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    let mut buf = vec![0u8; MAX_CHUNK_SIZE as usize];
-    fastrand::fill(&mut buf);
-    buf
-});
