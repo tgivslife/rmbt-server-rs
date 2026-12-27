@@ -1,0 +1,238 @@
+# rmbt-server
+
+A server for network speed tests. Clients that speak the RMBT protocol, such as those of
+[RTR-NetTest](https://www.netztest.at), connect to it and measure download, upload and ping: over
+plain TCP or TLS, directly or through a WebSocket.
+
+It is based on [open-rmbt-server](https://github.com/rtr-nettest/open-rmbt-server) v1.10.1 by
+RTR-NetTest and has the same protocol, tokens and options. What it does differently is listed
+[below](#differences-from-the-original).
+
+## Build
+
+You need the current stable [Rust](https://rustup.rs) and a C compiler, as a part of the TLS library
+is written in C.
+
+```sh
+cargo build --release
+```
+
+The program is then `target/release/rmbt-server`, on Windows with `.exe`. It needs no other files of
+the project.
+
+It reports the last git tag as its version, or `0.0.0-dev` if there is none. The environment variables
+`RMBT_SERVER_VERSION` and `RMBT_SERVER_BRANCH` override what git says during the build.
+
+## Try it
+
+```sh
+rmbt-server -l 127.0.0.1:8080 --no-token-check -log info
+curl http://127.0.0.1:8080/version
+```
+
+`--no-token-check` lets everybody measure, so it is only for trying things out.
+
+## Run it
+
+1. Put the secret key of your control server into a [key file](#key-file).
+2. Get a certificate for the name of the server, as PEM files: the certificate with its chain, and the
+   private key.
+3. Start the server:
+
+   ```sh
+   rmbt-server -c fullchain.pem -k privkey.pem -S secret.key -log info
+   ```
+
+It now takes TLS connections on port 443, over IPv4 and IPv6. All settings are on the command line,
+there is no configuration file. Certificate and keys are read once, so restart the server when they
+change.
+
+- **Log:** it goes to stderr. Without `-log` there is none, except for the reason why the server does
+  not start.
+- **Ports below 1024** need a permission on Linux:
+  `sudo setcap cap_net_bind_service=+ep target/release/rmbt-server`, again after each build.
+- **No proxy in front:** the server has to see the address of the client itself, for v2 tokens and
+  for `/ip`.
+- **Open files:** each connection needs one, and with the default settings there can be 1,800
+  connections. Many Linux systems allow only 1,024 (`ulimit -n`). When they run out, new clients wait.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `-l ADDRESS` | Listen for plain TCP. Off by default. |
+| `-L ADDRESS` | Listen for TLS. Default with a certificate: `[::]:443` and `0.0.0.0:443`. |
+| `-c PATH`, `-k PATH` | Certificate and private key, both PEM. Without them there is no TLS. |
+| `--tls13-only` | Refuse TLS 1.2. |
+| `--hsts` | Tell browsers to use only HTTPS for this host, for one year. |
+| `-S PATH` | Key file. Default: `secret.key`. |
+| `-t N` | Number of workers, which is how many connections are served at the same time. Default: 200. |
+| `--no-token-check` | Accept any token for a measurement. Only for tests. `/ip` still checks tokens. |
+| `--v2-only` | Accept only [v2 tokens](#tokens) for a measurement. Does not apply to `/ip`. |
+| `-log LEVEL` | `error`, `warn`, `info`, `debug`, `trace` or `off`. Default: `off`. |
+| `--syslog ADDRESS` | Send [events](#events) to this IP address, by default to port 514. |
+| `--log-full-ip` | Full client addresses in log and events, instead of `203.0.113.*`. |
+| `-h`, `--help` | Show the options. |
+| `-v`, `--version` | Show the version. |
+
+An address is a port (`8080`, only IPv4) or an IP address with a port (`127.0.0.1:8080`, `[::1]:8080`).
+`[::]:8080` alone also takes IPv4 on Linux, but not on Windows. `-l` and `-L` can be given several
+times.
+
+## Key file
+
+The control server signs the token of each measurement with a secret key, and this server checks it
+with the same one. The file has one key per line:
+
+```text
+# Lines like this one are ignored.
+the-long-random-key-of-the-first-server production
+the-key-of-another-one test
+```
+
+- A key ends at the first space. The rest of the line is its label, which is shown in log and events,
+  so that you can see which key a token was signed with.
+- Several keys are all valid, so that tokens are accepted all the time while you replace one: add the
+  new key and restart the server, switch the control server, then a few minutes later remove the old
+  key and restart again. Each restart ends the measurements that need [more than 8 s](#stopping).
+- With a key of fewer than 5 characters the server does not start. But 5 are not enough either, as
+  whoever guesses a key can make tokens. Use a long random one, for example from
+  `openssl rand -hex 32`.
+- Only the server should be able to read the file. It is text in UTF-8.
+
+## Tokens
+
+A token is valid from 20 s before its start time, when the client has to wait, until 90 s after it.
+There are two kinds, and a control server can send both in one token:
+
+- **v1** is signed with HMAC-SHA1 and works from any address.
+- **v2** is signed with HMAC-SHA256 and works only from the address that the control server saw. If a
+  token has a v2 part, only that one is checked for a measurement.
+
+With `--v2-only` a stolen token is of no use elsewhere. Use it when both of these are true:
+
+- All your control servers send v2 tokens. As long as one does not, the log has
+  `v1 token HMAC accepted` at info level, and there are `auth` events with `"token":"v1"`.
+- Clients reach both servers from the same address. A proxy or NAT in front of only one of them breaks
+  that, and so does IPv4 to one and IPv6 to the other.
+
+It does not apply to `/ip`, which always needs the v1 part.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| Connections at the same time | One per worker (`-t`). A measurement usually has several. |
+| Connections waiting for a free worker | 8 per worker, at most 4,096. More are closed at once. |
+| Time until the client has sent its token | 30 s |
+| One upload | 60 s |
+| One download | 30 s or 300,000 chunks |
+| Client that neither sends nor reads anything | 30 s; on Linux about 60 s during a download |
+| Size of a chunk | 4 KiB to 4 MiB |
+
+## Stopping
+
+Ctrl+C or SIGTERM stops the server. It takes no new connections, but open ones have 8 s to finish. A
+second signal ends it at once.
+
+In Docker, give it more time than that, as Docker kills it otherwise: `docker run --stop-timeout 15`,
+or `stop_grace_period: 15s` in Compose.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Stopped |
+| 1 | Could not start; the reason is on stderr |
+| 130, 143 | Ended at once, after a second signal: Ctrl+C or SIGTERM |
+
+## `/version` and `/ip`
+
+`GET /version` answers with the version and the git branch:
+
+```json
+{"version":"v0.0.0-dev(main)"}
+```
+
+`POST /ip` tells a client which address the server sees, for example to find out about NAT. Both fields
+are optional:
+
+```sh
+curl -H 'Content-Type: application/json' \
+  -d '{"client_ip_local":"192.168.1.5","token":"<token of the measurement>"}' https://<host>/ip
+```
+
+```json
+{"v":"4","ip":"203.0.113.7","nat_type":"nat_local_to_public_ipv4","matching_ip":true,"signature":"..."}
+```
+
+- `client_ip_local` is the address that the client has itself. It is only used for `nat_type`.
+- With a `token` the answer is signed, so that the control server can check it. `matching_ip` tells
+  whether the v2 part was made for this address. A token without a valid v1 part gets 403.
+
+RTR describes the signature in
+[ip-signature.md](https://github.com/rtr-nettest/open-rmbt-server/blob/v1.10.1/ip-signature.md).
+
+## Events
+
+With `--syslog` the server sends an event for each step of a connection, as syslog messages (RFC 5424)
+over UDP with JSON in them. They are not encrypted, and one that gets lost is not sent again.
+
+| Event | When | Fields |
+|---|---|---|
+| `startup` | The server has started | `version`, `workers`, `tcp_listeners`, `tls_listeners` |
+| `connect` | A worker takes a connection | `conn`, `client`, `tls` |
+| `auth` | A client has sent a token | `conn`, `client`, `uuid`, `token` (`v1` or `v2`), `result`, and `secret` (the label of the key) or `reason` |
+| `close` | A connection has ended | `conn`, `uuid`, `token`, `secret`, `tls`, `end`, `duration_ms`, `commands`, and what was measured: `dl_...`, `ul_...`, `ping_...` |
+
+`conn` is the number of the connection, also in the log. The `uuid` is what the client says: for v2 tokens
+the server cannot check it.
+
+| `end` | Why the connection ended |
+|---|---|
+| `quit` | The client was done and said so |
+| `disconnect` | The client left without saying so |
+| `timeout` | One of the [limits](#limits) |
+| `shutdown` | The server was stopped |
+| `auth_failed` | No valid token |
+| `tls_failed`, `upgrade_failed` | No valid TLS handshake, or no valid HTTP request |
+| `upgrade_disconnect` | The client left before it had sent a request |
+| `ip_check`, `version` | `/ip` or `/version` was answered |
+| `error` | Another error of the connection |
+| `panic` | A bug in the server |
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+```
+
+GitHub runs these checks on Linux and Windows for each push to `main` and each pull request, see
+[ci.yml](.github/workflows/ci.yml).
+
+All tests are in `tests/`, in the same folders as the code in `src/` that they test. List a new file in
+`tests/main.rs` or in the `mod.rs` of its folder, otherwise it does not run.
+
+RTR describes the protocol in
+[RMBT_specification.md](https://github.com/rtr-nettest/open-rmbt-server/blob/v1.10.1/RMBT_specification.md)
+and the tokens in
+[token-migration.md](https://github.com/rtr-nettest/open-rmbt-server/blob/v1.10.1/token-migration.md).
+
+## Differences from the original
+
+- It does not start if something is wrong with its settings, and says what. The original starts with all
+  of these:
+  - a certificate that it cannot use, or a private key that belongs to another one
+  - `-c` without `-k` or the other way round, or `-L` without both
+  - a key with fewer than 5 characters in the key file
+  - `-t 0`, or an option without its value
+- A connection waits only if all workers are busy, not if a certain one is.
+- The login and each upload have a time limit, so that slow clients cannot hold the workers.
+- SIGTERM works like Ctrl+C, and open connections can finish.
+- Downloads with small chunks are faster, as many chunks are sent at once.
+- The log has no tokens and no signatures.
+- Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).

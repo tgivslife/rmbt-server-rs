@@ -212,7 +212,7 @@ fn print_help() {
          \t-S PATH      Secret key file (default: secret.key)\n\
          \t-t N         Worker thread count  (default: 200)\n\
          \t--no-token-check  Accept all measurement tokens without HMAC verification (testing/debugging only; /ip still checks tokens)\n\
-         \t--v2-only    Accept only v2 tokens (SHA256, IP+time bound); reject legacy v1 tokens\n\
+         \t--v2-only    Accept only v2 tokens (SHA256, IP+time bound); reject legacy v1 tokens (measurement only; /ip still needs the v1 part)\n\
          \t-log LEVEL   Log level: info | debug | trace\n\
          \t--syslog ADDRESS  Send structured per-connection events as UDP RFC 5424 to ADDRESS (IP or IP:port; port default 514)\n\
          \t--log-full-ip  Log the full client IP (default: anonymised, last octet dropped for IPv4, past /48 for IPv6)\n\
