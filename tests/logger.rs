@@ -1,4 +1,4 @@
-use rmbt_server::logger::OneLine;
+use rmbt_server::logger::{OneLine, cut_long_words};
 
 #[test]
 fn a_message_stays_on_one_line() {
@@ -13,4 +13,30 @@ fn a_message_stays_on_one_line() {
     }
     let harmless = r#"C:\new\key.pem "x" 'y' — für"#;
     assert_eq!(OneLine(harmless).to_string(), harmless);
+}
+
+#[test]
+fn long_words_are_cut() {
+    for (text, shown) in [
+        (
+            "token uuid-uuid-uuid_123456_signature",
+            "token uuid-uuid-uu...",
+        ),
+        (
+            "a  123456789012345678901\r\nb\n",
+            "a  123456789012...\r\nb\n",
+        ),
+        ("ääääääääääääääää", "ääääääääääää..."),
+    ] {
+        assert_eq!(cut_long_words(text), shown);
+    }
+    for harmless in [
+        "",
+        " ",
+        "GETCHUNKS 1000 4194304",
+        "POST /rmbt HTTP/1.1\r\nUpgrade: RMBT",
+        "12345678901234567890",
+    ] {
+        assert_eq!(cut_long_words(harmless), harmless);
+    }
 }

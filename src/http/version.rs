@@ -3,6 +3,7 @@
 use std::io;
 
 use super::{Request, Response};
+use crate::logger::cut_long_words;
 use crate::stream::Transport;
 
 /// The JSON body of `GET /version`, modelled on
@@ -32,5 +33,6 @@ pub fn handle(client: &mut Transport, request: &Request, add_hsts: bool) -> io::
         Response::cross_origin(request, "405 Method Not Allowed").header("Allow", "GET")
     };
     response.send(client, add_hsts)?;
+    let method = cut_long_words(method);
     Ok(format!("{method} /version -> {}", response.code()))
 }

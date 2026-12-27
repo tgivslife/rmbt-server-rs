@@ -7,6 +7,7 @@ use std::net::IpAddr;
 
 use super::{Request, Response};
 use crate::config::SecretKey;
+use crate::logger::cut_long_words;
 use crate::protocol::token::{TokenResult, check_ip_token};
 use crate::signature::{self, mapped_ipv6};
 use crate::stream::Transport;
@@ -61,6 +62,7 @@ pub fn handle(
     );
     response.send(client, add_hsts)?;
 
+    let method = cut_long_words(method);
     let code = response.code();
     Ok(match note {
         Some(note) => format!("{method} /ip -> {code} ({note})"),

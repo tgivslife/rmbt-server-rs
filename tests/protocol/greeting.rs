@@ -270,3 +270,34 @@ fn auth_events_tell_the_result() {
         );
     }
 }
+
+/// The signature is enough to log in, so it must not take the place of a missing UUID, which is
+/// logged.
+#[test]
+fn without_a_uuid_nothing_is_reported_in_its_place() {
+    let config = Config::default();
+    let token = combined("127.0.0.1");
+    let (_, signature) = token.split_once("#v2#").unwrap();
+    for (token, answer, outcome) in [
+        (
+            format!("#v2#{signature}"),
+            "OK\n",
+            accepted("", "v2", "new"),
+        ),
+        (
+            signature.to_string(),
+            "ERR\n",
+            Err(ErrorKind::PermissionDenied),
+        ),
+        // Signatures without the `=` at the end, v2 and v1. Many have only letters and digits.
+        ("a".repeat(22), "ERR\n", Err(ErrorKind::PermissionDenied)),
+        ("a".repeat(27), "ERR\n", Err(ErrorKind::PermissionDenied)),
+    ] {
+        let (sink, collector) = Collector::new();
+        let line = format!("TOKEN {token}");
+        let got = greet(false, &config, Some(sink), say(&line, answer));
+        assert_eq!(got, outcome);
+        let event = collector.next();
+        assert!(event.contains(r#""uuid":"","#), "{event}");
+    }
+}

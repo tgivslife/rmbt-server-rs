@@ -25,6 +25,27 @@ pub fn init(level: LevelFilter) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("logger init failed: {e}"))
 }
 
+/// The longest word of a client that is logged in full. Every signature is longer: it has at least
+/// 22 characters, or 24 with the `=` at its end.
+pub const LONGEST_WORD: usize = 20;
+
+/// What a client sent, for the log. Only the start of a long word is shown: the word may be a
+/// token, or the signature of one, which is enough for a measurement.
+pub fn cut_long_words(text: &str) -> String {
+    let mut shown = String::new();
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        if word.len() > LONGEST_WORD {
+            shown.extend(word.chars().take(12));
+            shown.push_str("...");
+            shown.push_str(&part[word.len()..]);
+        } else {
+            shown.push_str(part);
+        }
+    }
+    shown
+}
+
 /// Shows control and other invisible characters as `\n` or `\u{1b}`. Much of what is logged comes
 /// from clients, which could otherwise add lines of their own, or change what a terminal shows.
 pub struct OneLine<T>(pub T);

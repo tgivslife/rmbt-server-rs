@@ -11,6 +11,7 @@ pub use upgrade::{Upgrade, detect_and_upgrade};
 use std::io::{self, Read, Write};
 
 use crate::config::constants::HSTS_HEADER;
+use crate::logger::cut_long_words;
 
 /// How long the head of a request may be.
 const MAX_HEAD: usize = 8192;
@@ -37,9 +38,9 @@ impl Request {
         Ok(Self(String::from_utf8_lossy(&head).into_owned()))
     }
 
-    /// The whole head, for the log.
-    pub fn text(&self) -> &str {
-        self.0.trim_end()
+    /// The head for the log, see [`cut_long_words`].
+    pub fn text(&self) -> String {
+        cut_long_words(self.0.trim_end())
     }
 
     pub fn method(&self) -> &str {

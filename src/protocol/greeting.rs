@@ -9,6 +9,7 @@ use crate::config::{
     constants::{CHUNK_SIZE, GREETING, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE},
 };
 use crate::events::{AuthResult, ConnInfo};
+use crate::logger::{LONGEST_WORD, cut_long_words};
 use crate::protocol::token::{TokenResult, validate_token};
 use crate::stream::Stream;
 
@@ -68,7 +69,8 @@ pub fn run_greeting(
         stream.write_line("BYE\n")?;
         return Ok(None);
     } else {
-        error!("[conn {conn_id}] expected TOKEN, got: {line:?}");
+        let shown = cut_long_words(&line);
+        error!("[conn {conn_id}] expected TOKEN, got: {shown:?}");
         // Refused, even if the client does not wait for the answer. The same below.
         let _ = stream.write_line("ERR\n");
         return Err(io::Error::new(
@@ -80,9 +82,7 @@ pub fn run_greeting(
     // The client has done its part, and may have to wait below.
     stream.tcp().set_time_limit(None);
 
-    // Split off the UUID for logging. The combined token starts with the v1
-    // `<uuid>_...` prefix, so this yields the uuid for v2 tokens as well.
-    let uuid = token_value.split('_').next().unwrap_or("?").to_string();
+    let uuid = uuid_of(token_value).to_string();
     // The `#v2#` marker selects v2 validation; otherwise the token is v1.
     let token_type = if token_value.contains("#v2#") {
         "v2"
@@ -130,6 +130,22 @@ pub fn run_greeting(
         token_type,
         label,
     }))
+}
+
+/// The UUID of a token, for the log and the events. The combined token starts with the v1
+/// `<uuid>_...` prefix, so this yields the uuid for v2 tokens as well.
+///
+/// Empty if the token starts with something else. That may be its signature, which must not be
+/// logged. A signature is never taken for a UUID, as it has 22 to 28 characters. Shorter names are
+/// fine: with `--no-token-check` clients may use any.
+fn uuid_of(token: &str) -> &str {
+    let start = token.split('_').next().unwrap_or("");
+    let length_fits = start.len() == 36 || start.len() <= LONGEST_WORD;
+    let is_uuid = length_fits
+        && start
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if is_uuid { start } else { "" }
 }
 
 /// Map a rejecting [`TokenResult`] to a short machine-readable reason code for logging.

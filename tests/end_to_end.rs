@@ -453,21 +453,63 @@ fn the_log_has_no_signatures() {
             assert!(p.logged(&format!("[conn {id}] closing connection")));
         }
     }
+    // Where a token does not belong, or without the UUID.
+    let token = make_test_token("new-secret", UUID, now, local.parse().unwrap());
+    let (v1, v2) = token.split_once("#v2#").unwrap();
+    for sent in [
+        format!("{UPGRADE}token {token}\n"),
+        format!("{UPGRADE} TOKEN {v1}\n"),
+        format!("{UPGRADE}TOKEN #v2#{v2}\nQUIT\n"),
+        format!("{UPGRADE}TOKEN {v2}\n"),
+        format!("{UPGRADE}TOKEN {token}\n{token}\nTOKEN {token}\nQUIT\n"),
+        format!("TOKEN {token}\r\n\r\n"),
+        format!("GET /?token={token} HTTP/1.1\r\n\r\n"),
+        format!("{token} /ip HTTP/1.1\r\n\r\n"),
+        format!("{token} /version HTTP/1.1\r\n\r\n"),
+    ] {
+        request(p.tcp, &sent);
+        id += 1;
+        assert!(p.logged(&format!("[conn {id}] closing connection")));
+    }
 
     let log = p.log().join("\n");
     for key in ["old-secret", "new-secret", "wrong"] {
         let v1 = make_v1(key, UUID, now);
-        assert!(!log.contains(v1.rsplit('_').next().unwrap()), "{log}");
+        let v1 = v1.rsplit('_').next().unwrap().trim_end_matches('=');
+        assert!(!log.contains(v1), "{log}");
         for ip in [local, other] {
             let v2 = v2_bare(key, ip.parse().unwrap(), now as u32);
             let bytes = B64.decode(&v2).unwrap();
             let of_time = u64::from_be_bytes(bytes[4..12].try_into().unwrap());
             let of_ip = u32::from_be_bytes(bytes[12..].try_into().unwrap());
+            let v2 = v2.trim_end_matches('=').to_string();
             for signature in [v2, format!("{of_time:016x}"), format!("{of_ip:08x}")] {
                 assert!(!log.contains(&signature), "{key} {ip} {signature}: {log}");
             }
         }
     }
+}
+
+/// A client could fill the disk otherwise.
+#[test]
+fn only_the_first_unknown_command_of_a_connection_is_an_error() {
+    let mut p = Program::start(&["--no-token-check"]);
+    for id in 1..3 {
+        request(p.tcp, &format!("{UPGRADE}TOKEN a\nfirst\n\nthird\nQUIT\n"));
+        assert!(p.logged(&format!("[conn {id}] closing connection")));
+    }
+    let log = p.log();
+    let errors: Vec<_> = log.iter().filter(|line| line.contains("[ERROR]")).collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (id, error) in (1..).zip(errors) {
+        let end = format!("[conn {id}] unknown command: \"first\"");
+        assert!(error.ends_with(&end), "{error}");
+    }
+    // The debug log has them all.
+    assert!(
+        log.iter()
+            .any(|line| line.ends_with("[conn 2] command: \"third\""))
+    );
 }
 
 /// The WebSocket library has a level of its own, which must not be finer than the one asked for.
@@ -502,8 +544,8 @@ fn clients_cannot_forge_the_log() {
             r"unexpected HTTP method; request: A\nforged / HTTP/1.1",
         ),
         (
-            format!("{UPGRADE}TOKEN a\rforged\x1b[2K_b_c\n"),
-            r"[conn 3] token NOT CHECKED; uuid=a\rforged\u{1b}[2K",
+            format!("{UPGRADE}a\rforged\x1b[2K\n"),
+            r#"[conn 3] expected TOKEN, got: "a\rforged\u{1b}[2K"#,
         ),
     ] {
         request(p.tcp, &sent);

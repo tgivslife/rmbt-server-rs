@@ -8,6 +8,7 @@ use crate::config::constants::{
     CHUNK_SIZE, MAX_CHUNK_SIZE, MAX_CHUNKS, MAX_SECONDS, MIN_CHUNK_SIZE,
 };
 use crate::events::ConnStats;
+use crate::logger::cut_long_words;
 use crate::protocol::chunks::{ChunkSender, chunks_per_write};
 use crate::stream::Stream;
 
@@ -28,6 +29,7 @@ pub fn run_commands(
     // The current chunk size negotiated with this client.
     let mut chunk_size: usize = CHUNK_SIZE;
     let max_chunk_size = MAX_CHUNK_SIZE as usize;
+    let mut unknown_logged = false;
 
     loop {
         stream.write_line(ACCEPT_LINE)?;
@@ -35,7 +37,7 @@ pub fn run_commands(
         let line = stream.read_line()?;
         let line = line.trim();
 
-        debug!("[conn {conn_id}] command: {line:?}");
+        debug!("[conn {conn_id}] command: {:?}", cut_long_words(line));
 
         // Split into at most 3 fields: command, arg1, arg2
         let mut parts = line.splitn(3, ' ');
@@ -74,7 +76,12 @@ pub fn run_commands(
                 return Ok(());
             }
             other => {
-                error!("[conn {conn_id}] unknown command: {other:?}");
+                // Only once, as a client could fill the disk otherwise. The debug log has them all.
+                if !unknown_logged {
+                    let shown = cut_long_words(other);
+                    error!("[conn {conn_id}] unknown command: {shown:?}");
+                    unknown_logged = true;
+                }
                 stream.write_line("ERR\n")?;
             }
         }
