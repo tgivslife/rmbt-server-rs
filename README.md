@@ -19,6 +19,8 @@ part of the program.
   systems, [build it](#build) there.
 - Windows: the program is not signed, so Windows may warn before the first start.
 
+There is also an image for [Docker](#docker) and an example for [Kubernetes](#kubernetes).
+
 ## Build
 
 You need the current stable [Rust](https://rustup.rs) and a C compiler, as a part of the TLS library
@@ -66,6 +68,44 @@ change.
   for `/ip`.
 - **Open files:** each connection needs one, and with the default settings there can be 1,800
   connections. Many Linux systems allow only 1,024 (`ulimit -n`). When they run out, new clients wait.
+
+## Docker
+
+The image is [stsdockerhub/rmbt-server](https://hub.docker.com/r/stsdockerhub/rmbt-server) on Docker
+Hub. Its tags are the versions, such as `v0.1.2`, and `latest`. To try it:
+
+```sh
+docker run --rm -p 8080:8080 stsdockerhub/rmbt-server -l 8080 --no-token-check -log info
+```
+
+For measurements, on Linux and with key file and certificate in `/srv/rmbt-server`:
+
+```sh
+docker run -d --name rmbt-server --network host --stop-timeout 15 --restart unless-stopped \
+  -v /srv/rmbt-server:/etc/rmbt-server:ro stsdockerhub/rmbt-server:v0.1.2 \
+  -L '[::]:8443' -c fullchain.pem -k privkey.pem -S secret.key -log info
+```
+
+- **`--network host`:** the server uses the network of the machine directly. Otherwise it may see an
+  address of Docker instead of the one of the client, and then refuses v2 tokens.
+- **Not root:** the server runs as user 10001. This user has to be able to read the files, and cannot
+  open ports below 1024 with `--network host`.
+- **Your own image:** `docker build -t rmbt-server .`
+- **Licenses:** they are in `/usr/share/doc` in the image. It is based on Debian, which has the
+  [source](https://sources.debian.org) of its packages.
+
+## Kubernetes
+
+[kubernetes.yaml](packaging/kubernetes.yaml) is an example that starts one server on each machine with a
+certain label. How to use it is at the top of the file. If you write your own:
+
+- **Address of the client:** use `hostNetwork`, or a Service with `externalTrafficPolicy: Local`. With
+  other Services and behind an Ingress the server sees an address of the cluster, and refuses v2
+  tokens.
+- **Health checks:** do not use `/version` for a `livenessProbe`. It does not answer while all workers are
+  busy, and Kubernetes would then end running measurements.
+- **CPU:** set no limit, and run nothing else on the machine if possible. Otherwise the results are too
+  low.
 
 ## Options
 
@@ -228,7 +268,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-GitHub then tests and builds the program and puts it on the releases page, see
+GitHub then tests and builds the program, puts it on the releases page and the image on Docker Hub, see
 [release.yml](.github/workflows/release.yml).
 
 All tests are in `tests/`, in the same folders as the code in `src/` that they test. List a new file in

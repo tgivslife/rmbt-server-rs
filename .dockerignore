@@ -1,0 +1,9 @@
+# Only what the build needs. Keys, notes and build output stay out.
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src
+!packaging/licenses.sh
+!LICENSE
+!NOTICE

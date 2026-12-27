@@ -1,0 +1,81 @@
+# An example for Kubernetes: one server on each machine that has the label rmbt-server=true.
+#
+# Before the first start, the key file, the certificate and the label:
+#   kubectl create secret generic rmbt-server-key --from-file=secret.key
+#   kubectl create secret tls rmbt-server-tls --cert=fullchain.pem --key=privkey.pem
+#   kubectl label node <name of the machine> rmbt-server=true
+#   kubectl apply -f kubernetes.yaml
+#
+# The server reads both files only at the start. After a change of them:
+#   kubectl rollout restart daemonset/rmbt-server
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: rmbt-server
+spec:
+  selector:
+    matchLabels:
+      app: rmbt-server
+  template:
+    metadata:
+      labels:
+        app: rmbt-server
+    spec:
+      nodeSelector:
+        rmbt-server: "true"
+      # Clients connect to the address of the machine. The server has to see their real addresses, for v2
+      # tokens and for /ip. And the network of the cluster would be measured as well otherwise.
+      hostNetwork: true
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rmbt-server
+          image: stsdockerhub/rmbt-server:v0.1.2
+          args:
+            - -l
+            - "[::]:8080"
+            - -L
+            - "[::]:8443"
+            - -c
+            - tls.crt
+            - -k
+            - tls.key
+            - -S
+            - secret.key
+            - -log
+            - info
+          # No limit for the CPU: it would slow down measurements, and the results would be wrong.
+          resources:
+            requests:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Only until the server has started. There is no livenessProbe on purpose: /version does not
+          # answer while all workers are busy, and Kubernetes would then end running measurements.
+          startupProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 2
+          volumeMounts:
+            - name: config
+              mountPath: /etc/rmbt-server
+              readOnly: true
+      volumes:
+        - name: config
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: rmbt-server-key
+              - secret:
+                  name: rmbt-server-tls
