@@ -425,7 +425,8 @@ fn the_log_has_full_addresses_only_if_wanted() {
 /// the signatures that would be correct for a rejected token, nor those of an accepted one.
 #[test]
 fn the_log_has_no_signatures() {
-    let mut p = Program::start(&[]);
+    // The level at which all libraries write down the most.
+    let mut p = Program::start(&["-log", "trace"]);
     let now = now_secs();
     let (local, other) = ("127.0.0.1", "192.0.2.1");
     let mut id = 0;
@@ -467,6 +468,25 @@ fn the_log_has_no_signatures() {
             }
         }
     }
+}
+
+/// The WebSocket library has a level of its own, which must not be finer than the one asked for.
+#[test]
+fn the_websocket_library_keeps_to_the_log_level() {
+    let log_of_a_close = |level| {
+        let mut p = Program::start(&["-log", level]);
+        let mut c = Client::connect(connect(p.tcp), true);
+        assert_eq!(c.line(), GREETING);
+        if let Client::WebSocket(socket) = &mut c {
+            socket.close(None).unwrap();
+        }
+        assert!(p.logged("[conn 1] closing connection"));
+        p.log().join("\n")
+    };
+    let info = log_of_a_close("info");
+    assert!(!info.contains("[DEBUG]"), "{info}");
+    let debug = log_of_a_close("debug");
+    assert!(debug.contains("[DEBUG] Received close frame"), "{debug}");
 }
 
 #[test]

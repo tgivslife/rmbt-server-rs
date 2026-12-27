@@ -9,9 +9,13 @@ use std::io::Write as _;
 /// Each log line is prefixed with an ISO-8601 timestamp so that log files
 /// remain interpretable without an external timestamp source. Every message is a single line,
 /// see [`OneLine`].
+///
+/// At trace level the WebSocket library would log each message it receives, and with it whole
+/// tokens, which are enough for a measurement. So it stops at debug level.
 pub fn init(level: LevelFilter) -> anyhow::Result<()> {
     env_logger::Builder::new()
         .filter_level(level)
+        .filter_module("tungstenite", level.min(LevelFilter::Debug))
         .format(|buf, record| {
             let ts = jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S%.3f");
             let message = OneLine(record.args());
