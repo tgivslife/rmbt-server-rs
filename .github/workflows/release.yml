@@ -1,0 +1,78 @@
+# For each version tag, such as v1.0.0: programs for Linux and Windows on the releases page.
+# Started by hand for a branch, it only builds them.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The C library becomes a part of the program. So it runs on every Linux distribution, and on
+  # Windows without the Visual C++ files.
+  RUSTFLAGS: -C target-feature=+crt-static
+  # Empty without a tag, then build.rs asks git.
+  RMBT_SERVER_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install stable --no-self-update
+      # As the program is built below, not as in ci.yml.
+      - name: Tests
+        run: cargo test --locked --release --target ${{ matrix.target }}
+      - name: Build
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Pack for Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir rmbt-server
+          cp target/${{ matrix.target }}/release/rmbt-server README.md LICENSE NOTICE rmbt-server
+          tar czf rmbt-server-${{ matrix.name }}.tar.gz rmbt-server
+      - name: Pack for Windows
+        if: runner.os == 'Windows'
+        run: |
+          mkdir rmbt-server
+          cp target/${{ matrix.target }}/release/rmbt-server.exe, README.md, LICENSE, NOTICE rmbt-server
+          Compress-Archive rmbt-server rmbt-server-${{ matrix.name }}.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: rmbt-server-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  # Only if both could be built.
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Create the release
+        run: gh release create "$GITHUB_REF_NAME" rmbt-server-* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

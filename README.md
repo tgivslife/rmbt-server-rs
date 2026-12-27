@@ -8,6 +8,12 @@ It is based on [open-rmbt-server](https://github.com/rtr-nettest/open-rmbt-serve
 RTR-NetTest and has the same protocol, tokens and options. What it does differently is listed
 [below](#differences-from-the-original).
 
+## Download
+
+The [releases page](https://github.com/tgivslife/rmbt-server-rs/releases) has the program for each
+version, for Linux and Windows on x64 processors (Intel and AMD). It is a single file that needs
+nothing else installed. It is not signed, so Windows may warn before the first start.
+
 ## Build
 
 You need the current stable [Rust](https://rustup.rs) and a C compiler, as a part of the TLS library
@@ -209,6 +215,16 @@ cargo fmt
 
 GitHub runs these checks on Linux and Windows for each push to `main` and each pull request, see
 [ci.yml](.github/workflows/ci.yml).
+
+A new version is made by a tag that starts with `v`:
+
+```sh
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+GitHub then tests and builds the program and puts it on the releases page, see
+[release.yml](.github/workflows/release.yml).
 
 All tests are in `tests/`, in the same folders as the code in `src/` that they test. List a new file in
 `tests/main.rs` or in the `mod.rs` of its folder, otherwise it does not run.
