@@ -162,13 +162,10 @@ fn validate_v2(
         }
     };
 
-    debug!(
-        "[conn {}] v2 token: time={} packet_hash={} ip_hash={}",
-        conn_id,
-        hex(&bytes[0..4]),
-        hex(&bytes[4..12]),
-        hex(&bytes[12..16])
-    );
+    // The log has no signatures, neither the received nor the correct ones: whoever reads it
+    // could build a valid token from them.
+    let time_u32 = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    debug!("[conn {conn_id}] v2 token: time={time_u32:08x}");
 
     // v2 binds the source IP, so we must know where the connection came from.
     let Some(ip) = source_ip else {
@@ -204,7 +201,6 @@ fn validate_v2(
 
     // The 32-bit time field has a periodicity of 2^32 s; reconstruct the absolute
     // start time as the value nearest to "now".
-    let time_u32 = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     let now = now_secs();
     let start_time = reconstruct_time(time_u32, now);
     debug!(
@@ -231,10 +227,8 @@ fn match_v2(bytes: &[u8], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V
     let (time_bytes, packet_hash, ip_hash) = (&bytes[0..4], &bytes[4..12], &bytes[12..16]);
     if !signature::sha256_starts_with(key, &[time_bytes], packet_hash) {
         debug!(
-            "[conn {}] v2 key '{}': time HMAC no match (own {})",
-            conn_id,
-            key.label,
-            hex(&signature::sha256(key, &[time_bytes])[..8])
+            "[conn {}] v2 key '{}': time HMAC no match",
+            conn_id, key.label
         );
         return V2Match::TimeMismatch;
     }
@@ -244,20 +238,12 @@ fn match_v2(bytes: &[u8], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V
     );
 
     if signature::sha256_starts_with(key, &[time_bytes, ip16], ip_hash) {
-        debug!(
-            "[conn {}] v2 key '{}': ip HMAC matches (own {})",
-            conn_id,
-            key.label,
-            hex(ip_hash)
-        );
+        debug!("[conn {}] v2 key '{}': ip HMAC matches", conn_id, key.label);
         V2Match::Ok
     } else {
         debug!(
-            "[conn {}] v2 key '{}': ip HMAC MISMATCH (own {} token {})",
-            conn_id,
-            key.label,
-            hex(&signature::sha256(key, &[time_bytes, ip16])[..4]),
-            hex(ip_hash)
+            "[conn {}] v2 key '{}': ip HMAC MISMATCH",
+            conn_id, key.label
         );
         V2Match::IpMismatch
     }
@@ -372,14 +358,4 @@ fn reconstruct_time(time_u32: u32, now: i64) -> i64 {
         t += PERIOD;
     }
     t
-}
-
-/// Lower-case hex of a byte slice, for debug logging.
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
 }

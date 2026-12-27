@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener};
 
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use rmbt_server::config::constants::GREETING;
 use rmbt_server::http::version;
 use rustls::version::{TLS12, TLS13};
@@ -12,7 +13,7 @@ use crate::support::net::{Collector, TempFile, TestCert, connect, next_event};
 #[cfg(unix)]
 use crate::support::program::free_addr;
 use crate::support::program::{Program, run};
-use crate::support::{make_test_token, now_secs};
+use crate::support::{make_test_token, make_v1, now_secs, v2_bare};
 
 const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
 const ACCEPT: &str = "ACCEPT GETCHUNKS GETTIME PUT PUTNORESULT PING QUIT\n";
@@ -415,6 +416,54 @@ fn the_log_has_full_addresses_only_if_wanted() {
             // The second one is how a v2 token has it.
             for address in ["127.0.0.1", "7f000001"] {
                 assert!(client == address || !line.contains(address), "{line}");
+            }
+        }
+    }
+}
+
+/// A token that is signed for this moment is enough for a measurement. So the log must not have
+/// the signatures that would be correct for a rejected token, nor those of an accepted one.
+#[test]
+fn the_log_has_no_signatures() {
+    let mut p = Program::start(&[]);
+    let now = now_secs();
+    let (local, other) = ("127.0.0.1", "192.0.2.1");
+    let mut id = 0;
+    for over_websocket in [false, true] {
+        for (key, ip, answer, logged) in [
+            ("wrong", local, "ERR\n", "v2 key 'new': time HMAC no match"),
+            (
+                "new-secret",
+                other,
+                "ERR\n",
+                "v2 key 'new': ip HMAC MISMATCH",
+            ),
+            ("new-secret", local, "OK\n", "v2 key 'new': ip HMAC matches"),
+        ] {
+            let token = make_test_token(key, UUID, now, ip.parse().unwrap());
+            let mut c = Client::connect(connect(p.tcp), over_websocket);
+            assert_eq!(c.line(), GREETING);
+            assert_eq!(c.line(), "ACCEPT TOKEN QUIT\n");
+            c.send(&format!("TOKEN {token}"));
+            assert_eq!(c.line(), answer);
+            drop(c);
+            id += 1;
+            assert!(p.logged(&format!("[conn {id}] {logged}")), "{:#?}", p.log());
+            assert!(p.logged(&format!("[conn {id}] closing connection")));
+        }
+    }
+
+    let log = p.log().join("\n");
+    for key in ["old-secret", "new-secret", "wrong"] {
+        let v1 = make_v1(key, UUID, now);
+        assert!(!log.contains(v1.rsplit('_').next().unwrap()), "{log}");
+        for ip in [local, other] {
+            let v2 = v2_bare(key, ip.parse().unwrap(), now as u32);
+            let bytes = B64.decode(&v2).unwrap();
+            let of_time = u64::from_be_bytes(bytes[4..12].try_into().unwrap());
+            let of_ip = u32::from_be_bytes(bytes[12..].try_into().unwrap());
+            for signature in [v2, format!("{of_time:016x}"), format!("{of_ip:08x}")] {
+                assert!(!log.contains(&signature), "{key} {ip} {signature}: {log}");
             }
         }
     }
