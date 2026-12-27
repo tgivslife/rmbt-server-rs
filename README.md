@@ -12,7 +12,12 @@ RTR-NetTest and has the same protocol, tokens and options. What it does differen
 
 The [releases page](https://github.com/tgivslife/rmbt-server-rs/releases) has the program for each
 version, for Linux and Windows on x64 processors (Intel and AMD). It is a single file that needs
-nothing else installed. It is not signed, so Windows may warn before the first start.
+nothing else installed. The folder `licenses` next to it has the licenses of the libraries that are a
+part of the program.
+
+- Linux: for Ubuntu 22.04, Debian 12 and other systems with glibc 2.35 or newer. On Alpine and older
+  systems, [build it](#build) there.
+- Windows: the program is not signed, so Windows may warn before the first start.
 
 ## Build
 
