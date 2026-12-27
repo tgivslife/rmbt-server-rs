@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,11 +39,13 @@ fn wait(child: &mut Child) -> Option<ExitStatus> {
     None
 }
 
-/// A local address that is free at the moment.
+/// A local address that is free at the moment. Each one is given out once, and the system does not
+/// use these ports for outgoing connections, so that no other test takes it.
 pub fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
+    static NEXT_PORT: AtomicU16 = AtomicU16::new(20_000);
+    std::iter::repeat_with(|| NEXT_PORT.fetch_add(1, Ordering::Relaxed))
+        .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+        .find(|addr| TcpListener::bind(addr).is_ok())
         .unwrap()
 }
 
