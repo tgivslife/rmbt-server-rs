@@ -70,6 +70,9 @@ pub const MAX_QUEUE: usize = 4096;
 /// end and report the remaining connections. Where Docker waits less, set `--stop-timeout`.
 pub const STOP_GRACE_SECS: u64 = 8;
 
+/// The shortest secret key the server starts with.
+pub const MIN_KEY_LENGTH: usize = 5;
+
 /// Token time window: how many seconds early a client may connect.
 /// The server will sleep until the token's `start_time` is reached.
 pub const MAX_ACCEPT_EARLY: i64 = 20;

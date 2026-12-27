@@ -524,6 +524,7 @@ fn clients_cannot_forge_the_log() {
 #[test]
 fn a_server_that_cannot_start_says_why() {
     let keys = TempFile::new("some-secret\n");
+    let short = TempFile::new("my secret passphrase\n");
     let bad = TempFile::new("not a certificate\n");
     let made = TestCert::new();
     let (cert, key) = (made.cert.path(), made.key.path());
@@ -541,6 +542,10 @@ fn a_server_that_cannot_start_says_why() {
         (
             vec!["-S", "no-such.key"],
             "failed to load secret keys: cannot open secret key file 'no-such.key': ",
+        ),
+        (
+            vec!["-S", short.path(), "-l", "127.0.0.1:0"],
+            "failed to load secret keys: secret key file '",
         ),
         (vec!["-S", keys.path()], "nothing to listen on: "),
         (vec!["-S", keys.path(), "-l", taken], "TCP bind on "),

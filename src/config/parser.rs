@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use anyhow::Context;
 use log::LevelFilter;
 
-use crate::config::constants::DEFAULT_TLS_PORT;
+use crate::config::constants::{DEFAULT_TLS_PORT, MIN_KEY_LENGTH};
 use crate::config::{Config, SecretKey};
 
 // ─── Secret key file ─────────────────────────────────────────────────────────
@@ -17,7 +17,9 @@ use crate::config::{Config, SecretKey};
 /// mysecretkey1 production
 /// oldsecretkey staging
 /// ```
-/// Lines shorter than 5 characters or starting with `#` are skipped.
+/// Empty lines and those starting with `#` are skipped. A key with fewer than
+/// `MIN_KEY_LENGTH` characters is an error: it would be easy to guess, and most
+/// likely a passphrase with spaces, of which only the first word is the key.
 /// Multiple keys allow key rotation: the server tries all keys and accepts
 /// whichever matches.
 pub fn read_secret_keys(path: &str) -> anyhow::Result<Vec<SecretKey>> {
@@ -25,23 +27,28 @@ pub fn read_secret_keys(path: &str) -> anyhow::Result<Vec<SecretKey>> {
     let content = fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("cannot open secret key file '{path}': {e}"))?;
 
+    // Some Windows editors put a byte order mark in front of a text. It is no part of the first
+    // key, and must not turn a comment into one that anybody could guess.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+
     let mut keys = Vec::new();
-    for line in content.lines() {
+    for (line, number) in content.lines().zip(1..) {
         let line = line.trim();
-        if line.len() < 5 || line.starts_with('#') {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((key, label)) = line.split_once(' ') {
-            keys.push(SecretKey {
-                key: key.to_string(),
-                label: label.trim().to_string(),
-            });
-        } else {
-            keys.push(SecretKey {
-                key: line.to_string(),
-                label: String::new(),
-            });
+        let (key, label) = line.split_once(' ').unwrap_or((line, ""));
+        if key.len() < MIN_KEY_LENGTH {
+            // Without the key, as this gets into the log.
+            anyhow::bail!(
+                "secret key file '{path}' has a key with fewer than {MIN_KEY_LENGTH} characters \
+                 in line {number}; a key ends at the first space, the rest is its label"
+            );
         }
+        keys.push(SecretKey {
+            key: key.to_string(),
+            label: label.trim().to_string(),
+        });
     }
     if keys.is_empty() {
         return Err(anyhow::anyhow!("no valid keys found in '{path}'"));

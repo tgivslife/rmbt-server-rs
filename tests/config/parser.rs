@@ -243,14 +243,46 @@ fn keys_keep_their_order_and_label() {
 }
 
 #[test]
-fn comments_and_short_lines_are_skipped() {
-    let f = KeyFile::new("skipped", "# a comment\n\nabcd\nabcde\n");
+fn comments_and_empty_lines_are_skipped() {
+    let f = KeyFile::new("skipped", "# a comment\n\n#\n  \n # b\nabcde\n");
     assert_eq!(f.read().unwrap(), [("abcde".to_string(), String::new())]);
+}
+
+/// Some Windows editors put an invisible character in front of a text.
+#[test]
+fn a_byte_order_mark_is_no_part_of_the_first_line() {
+    let key = ("firstkey".to_string(), "production".to_string());
+    for (name, content) in [
+        ("bom-key", "\u{feff}firstkey production\n"),
+        (
+            "bom-comment",
+            "\u{feff}# keys of the server\nfirstkey production\n",
+        ),
+        ("bom-empty", "\u{feff}\r\nfirstkey production\r\n"),
+    ] {
+        let keys = KeyFile::new(name, content).read().unwrap();
+        assert_eq!(keys, std::slice::from_ref(&key), "{name}");
+    }
+}
+
+/// The label does not make a key longer. The message must not show the key.
+#[test]
+fn a_key_that_is_too_short_is_an_error() {
+    for (name, line) in [("short", "wxyz"), ("short-label", "wxyz secret passphrase")] {
+        let f = KeyFile::new(name, &format!("# keys\nlongenough\n{line}\n"));
+        let error = f.read().unwrap_err().to_string();
+        let expected = "' has a key with fewer than 5 characters in line 3";
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            !error.contains("wxyz") && !error.contains("passphrase"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
 fn a_file_without_keys_or_no_file_is_an_error() {
-    let f = KeyFile::new("empty", "# only a comment\nabc\n");
+    let f = KeyFile::new("empty", "# only a comment\n\n");
     assert!(
         f.read()
             .unwrap_err()
