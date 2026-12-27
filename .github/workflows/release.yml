@@ -51,7 +51,7 @@ jobs:
           mkdir -p rmbt-server/licenses
           out=$PWD/rmbt-server/licenses
           cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$out/rust-standard-library.html"
-          cargo tree --locked -e normal,no-proc-macro --target ${{ matrix.target }} --prefix none |
+          cargo tree --color never --locked -e normal,no-proc-macro --target ${{ matrix.target }} --prefix none |
             sed 's/ (.*//; s/ v/-/' | grep -v '^rmbt-server-' | sort -u > libraries.txt
           test -s libraries.txt
           cd "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/
