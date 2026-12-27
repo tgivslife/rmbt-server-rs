@@ -1,5 +1,6 @@
-# For each version tag, such as v1.0.0: programs for Linux and Windows on the releases page.
-# Started by hand for a branch, it only builds them.
+# For each version tag, such as v1.0.0: programs for Linux and Windows on the releases page, and an
+# image on Docker Hub. Started by hand for a branch, it only builds them. Docker Hub needs two secrets
+# in the settings of the repository: DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.
 name: Release
 
 on:
@@ -44,24 +45,9 @@ jobs:
         run: cargo test --locked --release --target ${{ matrix.target }}
       - name: Build
         run: cargo build --locked --release --target ${{ matrix.target }}
-      # A folder for each library that is a part of the program. Fails if one has no license file.
       - name: Collect the licenses
         shell: bash
-        run: |
-          mkdir -p rmbt-server/licenses
-          out=$PWD/rmbt-server/licenses
-          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$out/rust-standard-library.html"
-          cargo tree --color never --locked -e normal,no-proc-macro --target ${{ matrix.target }} --prefix none |
-            sed 's/ (.*//; s/ v/-/' | grep -v '^rmbt-server-' | sort -u > libraries.txt
-          test -s libraries.txt
-          cd "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/
-          while read -r library; do
-            mkdir "$out/$library"
-            (cd "$library" && find . -type f -regextype posix-extended \
-              -iregex '.*/(license|licence|unlicense|copying|copyright|notice)[^/]*' \
-              -exec cp --parents -t "$out/$library" {} +)
-            if [ -z "$(ls "$out/$library")" ]; then echo "$library has no license file"; exit 1; fi
-          done < "$OLDPWD/libraries.txt"
+        run: bash packaging/licenses.sh ${{ matrix.target }} rmbt-server/licenses
       - name: Pack for Linux
         if: runner.os == 'Linux'
         run: |
@@ -78,10 +64,35 @@ jobs:
           path: rmbt-server-${{ matrix.name }}.*
           if-no-files-found: error
 
-  # Only if both could be built.
+  image:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: stsdockerhub/rmbt-server
+    steps:
+      - uses: actions/checkout@v7
+      # Not only for a tag, so that a run by hand shows whether the secrets are right.
+      - name: Log in to Docker Hub
+        run: echo "$TOKEN" | docker login -u "$USERNAME" --password-stdin
+        env:
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build the image
+        run: docker build --build-arg VERSION="$RMBT_SERVER_VERSION" -t "$IMAGE" .
+      - name: Start it
+        run: docker run --rm "$IMAGE" --version
+      - name: Publish
+        if: github.ref_type == 'tag'
+        run: |
+          docker tag "$IMAGE" "$IMAGE:$GITHUB_REF_NAME"
+          docker push "$IMAGE:$GITHUB_REF_NAME"
+          docker push "$IMAGE:latest"
+
+  # Only if everything could be built.
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, image]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
