@@ -1,0 +1,191 @@
+// Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
+
+//! The addresses the server listens on, and the loop that accepts the connections.
+
+use anyhow::Context;
+use log::{debug, error, info};
+use mio::net::TcpListener as MioListener;
+use mio::{Events, Interest, Poll, Token};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::io;
+use std::mem;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use super::Shared;
+use super::connection::client_name;
+use super::workers::Workers;
+use crate::events::ConnInfo;
+use crate::stream::canonical;
+
+/// How often the shutdown signal and the time limits are checked.
+const CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The open ports, before connections are accepted.
+pub struct Listeners {
+    pub tcp: Vec<TcpListener>,
+    pub tls: Vec<TcpListener>,
+}
+
+/// One of them in the accept loop.
+struct Port {
+    listener: MioListener,
+    tls: bool,
+    /// The last accept failed. It is tried again without an event: there is only one for new
+    /// connections, not for those that are waiting already.
+    failed: bool,
+}
+
+impl Listeners {
+    pub(super) fn bind(tcp_addrs: &[SocketAddr], tls_addrs: &[SocketAddr]) -> anyhow::Result<Self> {
+        // On Linux `[::]` takes IPv4 clients too. It has to leave them to `0.0.0.0` if that
+        // is given for the same port, or the port is taken for the second of the two.
+        let has_ipv4 = |port| {
+            let ipv4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+            tcp_addrs.contains(&ipv4) || tls_addrs.contains(&ipv4)
+        };
+        let bind_all = |kind, addrs: &[SocketAddr]| {
+            let mut listeners = Vec::new();
+            for addr in addrs {
+                let ipv6_only = addr.ip() == Ipv6Addr::UNSPECIFIED && has_ipv4(addr.port());
+                let listener = bind_listener(*addr, ipv6_only)
+                    .with_context(|| format!("{kind} bind on {addr} failed"))?;
+                info!("{kind} listening on {addr}");
+                listeners.push(listener);
+            }
+            anyhow::Ok(listeners)
+        };
+        let tcp = bind_all("TCP", tcp_addrs)?;
+        let tls = bind_all("TLS", tls_addrs)?;
+        if tcp.is_empty() && tls.is_empty() {
+            anyhow::bail!("nothing to listen on: TCP needs -l, TLS needs -c and -k");
+        }
+        Ok(Self { tcp, tls })
+    }
+
+    /// Give new connections to the workers, until `shutdown` is set. In between, end those that
+    /// have exceeded their time limit.
+    pub(super) fn accept(
+        self,
+        shutdown: &AtomicBool,
+        workers: &Workers,
+        shared: &Shared,
+    ) -> io::Result<()> {
+        let mut poll = Poll::new()?;
+        let mut ports = Vec::new();
+        for (listeners, tls) in [(self.tcp, false), (self.tls, true)] {
+            for listener in listeners {
+                // mio requires non-blocking mode.
+                listener.set_nonblocking(true)?;
+                let mut listener = MioListener::from_std(listener);
+                poll.registry()
+                    .register(&mut listener, Token(ports.len()), Interest::READABLE)?;
+                ports.push(Port {
+                    listener,
+                    tls,
+                    failed: false,
+                });
+            }
+        }
+        info!("ready for connections ({} listener(s))", ports.len());
+
+        let mut events = Events::with_capacity(16);
+        let mut last_id = 0;
+        let mut last_check = Instant::now();
+        loop {
+            // Block until a connection arrives or it is time for the checks.
+            // A delivered signal (SIGINT/SIGTERM for shutdown) interrupts the
+            // blocking poll() syscall with EINTR — that is not a failure: go on
+            // to the shutdown-flag check below, which reacts to it.
+            if let Err(e) = poll.poll(&mut events, Some(CHECK_INTERVAL))
+                && e.kind() != io::ErrorKind::Interrupted
+            {
+                return Err(e);
+            }
+
+            if shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+
+            // Not more often than that, however many connections arrive.
+            if last_check.elapsed() >= CHECK_INTERVAL {
+                last_check = Instant::now();
+                workers.end_overdue();
+            }
+
+            for (i, port) in ports.iter_mut().enumerate() {
+                if port.failed || events.iter().any(|event| event.token().0 == i) {
+                    port.accept_waiting(&mut last_id, workers, shared);
+                }
+            }
+        }
+        info!("shutdown signal received");
+        // The ports are closed now: new clients are refused, instead of waiting for an answer.
+        Ok(())
+    }
+}
+
+impl Port {
+    /// Accept all connections that are waiting. `last_id` is the number of the last one, on
+    /// whatever port.
+    fn accept_waiting(&mut self, last_id: &mut usize, workers: &Workers, shared: &Shared) {
+        let failed_before = mem::take(&mut self.failed);
+        loop {
+            match self.listener.accept() {
+                Ok((stream, addr)) => {
+                    let addr = canonical(addr);
+                    let client = client_name(&addr, shared.config.log_full_ip);
+                    let stream = TcpStream::from(stream);
+                    let _ = stream.set_nodelay(true);
+                    // Accepted sockets are non-blocking (inherited from mio);
+                    // worker threads use blocking I/O so we must reset it here.
+                    if let Err(e) = stream.set_nonblocking(false) {
+                        error!("set_nonblocking(false) failed for {client}: {e}");
+                        continue;
+                    }
+                    debug!(
+                        "accepted {} connection from {client}, port {}",
+                        if self.tls { "TLS" } else { "TCP" },
+                        addr.port()
+                    );
+                    *last_id += 1;
+                    let conn = ConnInfo {
+                        id: *last_id,
+                        client,
+                        tls: self.tls,
+                        sink: shared.sink.clone(),
+                    };
+                    workers.serve(conn, stream);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                // Such as too many open files. Until enough are closed it fails again
+                // and again, but is only logged once.
+                Err(e) => {
+                    if !failed_before {
+                        error!("accept error: {e}");
+                    }
+                    self.failed = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Bind a TCP listener on the given address, like `TcpListener::bind`. With `ipv6_only`,
+/// `[::]` does not take IPv4 clients; without it the system decides.
+fn bind_listener(addr: SocketAddr, ipv6_only: bool) -> io::Result<TcpListener> {
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    if cfg!(unix) {
+        // A restarted server gets its port back at once. On Windows it does so anyway, and
+        // the option would let another program take the port as well.
+        socket.set_reuse_address(true)?;
+    }
+    if ipv6_only {
+        socket.set_only_v6(true)?;
+    }
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    Ok(socket.into())
+}

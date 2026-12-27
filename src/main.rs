@@ -76,19 +76,17 @@ fn run() -> anyhow::Result<()> {
     let num_workers = config.num_workers;
 
     // Build the server (binds listeners, loads keys, starts workers).
-    let (server, tcp_listeners, tls_listeners) =
-        Server::new(config, &cli.tcp_addrs, &cli.tls_addrs, sink.clone())?;
+    let server = Server::new(config, &cli.tcp_addrs, &cli.tls_addrs, sink.clone())?;
 
     if let Some(s) = &sink {
-        s.startup(num_workers, tcp_listeners.len(), tls_listeners.len());
+        let listeners = &server.listeners;
+        s.startup(num_workers, listeners.tcp.len(), listeners.tls.len());
     }
 
     stop_on_signal(&server.shutdown_signal()).context("cannot listen for signals")?;
 
     // Block on the accept loop until shutdown.
-    server
-        .run(tcp_listeners, tls_listeners)
-        .context("server error")?;
+    server.run().context("server error")?;
 
     info!("server stopped");
     Ok(())

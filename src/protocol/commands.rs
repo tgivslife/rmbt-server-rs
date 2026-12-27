@@ -46,59 +46,27 @@ pub fn run_commands(
         match cmd {
             "GETTIME" => {
                 stats.commands += 1;
-                handle_gettime(
-                    stream,
-                    conn_id,
-                    arg1,
-                    arg2,
-                    &mut chunk_size,
-                    max_chunk_size,
-                    stats,
-                )?;
+                handle_gettime(stream, arg1, arg2, &mut chunk_size, max_chunk_size, stats)?;
             }
             "GETCHUNKS" => {
                 stats.commands += 1;
-                handle_getchunks(
-                    stream,
-                    conn_id,
-                    arg1,
-                    arg2,
-                    &mut chunk_size,
-                    max_chunk_size,
-                    stats,
-                )?;
+                handle_getchunks(stream, arg1, arg2, &mut chunk_size, max_chunk_size, stats)?;
             }
             "PUT" => {
                 stats.commands += 1;
                 stream.tcp().set_time_limit(Some(upload_limit));
-                handle_put(
-                    stream,
-                    conn_id,
-                    arg1,
-                    &mut chunk_size,
-                    max_chunk_size,
-                    true,
-                    stats,
-                )?;
+                handle_put(stream, arg1, &mut chunk_size, max_chunk_size, true, stats)?;
                 stream.tcp().set_time_limit(None);
             }
             "PUTNORESULT" => {
                 stats.commands += 1;
                 stream.tcp().set_time_limit(Some(upload_limit));
-                handle_put(
-                    stream,
-                    conn_id,
-                    arg1,
-                    &mut chunk_size,
-                    max_chunk_size,
-                    false,
-                    stats,
-                )?;
+                handle_put(stream, arg1, &mut chunk_size, max_chunk_size, false, stats)?;
                 stream.tcp().set_time_limit(None);
             }
             "PING" => {
                 stats.commands += 1;
-                handle_ping(stream, conn_id, stats)?;
+                handle_ping(stream, stats)?;
             }
             "QUIT" => {
                 stream.write_line("BYE\n")?;
@@ -122,7 +90,6 @@ pub fn run_commands(
 /// Wait for client's "OK", then send `TIME <nanoseconds>`.
 fn handle_gettime(
     stream: &mut Stream,
-    _conn_id: usize,
     arg_secs: &str,
     arg_chunk: &str,
     chunk_size: &mut usize,
@@ -159,7 +126,6 @@ fn handle_gettime(
 /// Wait for "OK", reply with `TIME <ns>`.
 fn handle_getchunks(
     stream: &mut Stream,
-    _conn_id: usize,
     arg_count: &str,
     arg_chunk: &str,
     chunk_size: &mut usize,
@@ -245,7 +211,6 @@ fn download(
 /// Both: send final `TIME <ns>` after receiving the terminal chunk.
 fn handle_put(
     stream: &mut Stream,
-    _conn_id: usize,
     arg_chunk: &str,
     chunk_size: &mut usize,
     max_chunk_size: usize,
@@ -299,7 +264,7 @@ fn handle_put(
 ///
 /// Immediately reply `PONG`, wait for "OK", then send `TIME <ns>`.
 /// The measured time is from PONG-sent to OK-received, matching the C code.
-fn handle_ping(stream: &mut Stream, _conn_id: usize, stats: &mut ConnStats) -> io::Result<()> {
+fn handle_ping(stream: &mut Stream, stats: &mut ConnStats) -> io::Result<()> {
     let start = Instant::now();
 
     stream.write_line("PONG\n")?;

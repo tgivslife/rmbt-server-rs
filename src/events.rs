@@ -25,7 +25,10 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
 use std::time::Duration;
+
+use crate::protocol::greeting::Greeting;
 
 const APP_NAME: &str = "rmbt-server";
 /// Syslog facility `local0`.
@@ -132,99 +135,6 @@ impl EventSink {
         );
     }
 
-    /// A connection was accepted. `client` is the anonymised source address.
-    pub fn connect(&self, conn_id: usize, client: &str, tls: bool) {
-        self.emit(
-            SEV_INFO,
-            "connect",
-            Json::new()
-                .str("event", "connect")
-                .int("conn", conn_id as u64)
-                .str("client", client)
-                .bool("tls", tls),
-        );
-    }
-
-    /// Token validation result. `result` is `accepted` | `rejected` | `not_checked`;
-    /// `label` is the matched secret (on accept) and `reason` the rejection cause.
-    #[allow(clippy::too_many_arguments)]
-    pub fn auth(
-        &self,
-        conn_id: usize,
-        client: &str,
-        uuid: &str,
-        token_type: &str,
-        result: &str,
-        label: Option<&str>,
-        reason: Option<&str>,
-    ) {
-        let sev = if result == "rejected" {
-            SEV_NOTICE
-        } else {
-            SEV_INFO
-        };
-        let mut j = Json::new()
-            .str("event", "auth")
-            .int("conn", conn_id as u64)
-            .str("client", client)
-            .str("uuid", uuid)
-            .str("token", token_type)
-            .str("result", result);
-        if let Some(l) = label {
-            j = j.str("secret", l);
-        }
-        if let Some(r) = reason {
-            j = j.str("reason", r);
-        }
-        self.emit(sev, "auth", j);
-    }
-
-    /// End-of-connection outcome. `end` describes how it terminated
-    /// (`quit` | `disconnect` | `error` | `auth_failed` | `tls_failed` | `upgrade_failed` | ...).
-    #[allow(clippy::too_many_arguments)]
-    pub fn close(
-        &self,
-        conn_id: usize,
-        uuid: &str,
-        token_type: &str,
-        secret: &str,
-        tls: bool,
-        duration: Duration,
-        stats: &ConnStats,
-        end: &str,
-    ) {
-        let mut j = Json::new()
-            .str("event", "close")
-            .int("conn", conn_id as u64)
-            .str("uuid", uuid)
-            .str("token", token_type)
-            .str("secret", secret)
-            .bool("tls", tls)
-            .str("end", end)
-            .float("duration_ms", duration.as_secs_f64() * 1000.0)
-            .int("commands", u64::from(stats.commands));
-
-        if stats.download_bytes > 0 {
-            j = j
-                .int("dl_bytes", stats.download_bytes)
-                .float("dl_ms", ns_to_ms(stats.download_ns))
-                .float("dl_mbps", mbps(stats.download_bytes, stats.download_ns));
-        }
-        if stats.upload_bytes > 0 {
-            j = j
-                .int("ul_bytes", stats.upload_bytes)
-                .float("ul_ms", ns_to_ms(stats.upload_ns))
-                .float("ul_mbps", mbps(stats.upload_bytes, stats.upload_ns));
-        }
-        if stats.ping_count > 0 {
-            j = j
-                .int("ping_count", u64::from(stats.ping_count))
-                .float("ping_min_ms", ns_to_ms(stats.ping_min_ns))
-                .float("ping_max_ms", ns_to_ms(stats.ping_max_ns));
-        }
-        self.emit(SEV_INFO, "close", j);
-    }
-
     /// An operational error (rare). `context` is a short location tag.
     pub fn error(&self, context: &str, message: &str) {
         self.emit(
@@ -247,6 +157,112 @@ impl EventSink {
             self.hostname, self.procid,
         );
         let _ = self.socket.send(frame.as_bytes());
+    }
+}
+
+/// What tells a connection apart in the log and in the events, and where its events go.
+pub struct ConnInfo {
+    /// Counts all connections.
+    pub id: usize,
+    /// The client's address, in full only with `--log-full-ip`.
+    pub client: String,
+    pub tls: bool,
+    /// `None` without a collector: then nothing is sent.
+    pub sink: Option<Arc<EventSink>>,
+}
+
+/// What became of a client's token.
+#[derive(Clone, Copy)]
+pub enum AuthResult<'a> {
+    /// `label` is that of the secret key that signed it.
+    Accepted { label: &'a str },
+    /// `reason` is a short code.
+    Rejected { reason: &'a str },
+    /// The server runs with `--no-token-check`.
+    NotChecked,
+}
+
+impl ConnInfo {
+    /// The connection was accepted.
+    pub fn report_connect(&self) {
+        self.emit(SEV_INFO, "connect", |event| {
+            event.str("client", &self.client).bool("tls", self.tls)
+        });
+    }
+
+    /// The client has sent a token.
+    pub fn report_auth(&self, uuid: &str, token_type: &str, result: AuthResult) {
+        let severity = match result {
+            AuthResult::Rejected { .. } => SEV_NOTICE,
+            _ => SEV_INFO,
+        };
+        self.emit(severity, "auth", |event| {
+            let event = event
+                .str("client", &self.client)
+                .str("uuid", uuid)
+                .str("token", token_type);
+            match result {
+                AuthResult::Accepted { label } => {
+                    event.str("result", "accepted").str("secret", label)
+                }
+                AuthResult::Rejected { reason } => {
+                    event.str("result", "rejected").str("reason", reason)
+                }
+                AuthResult::NotChecked => event.str("result", "not_checked"),
+            }
+        });
+    }
+
+    /// The connection is closed. `greeting` is there if the client got that far; `end` describes
+    /// how it terminated (`quit` | `disconnect` | `error` | `auth_failed` | `tls_failed` | ...).
+    pub fn report_close(
+        &self,
+        greeting: Option<&Greeting>,
+        duration: Duration,
+        stats: &ConnStats,
+        end: &str,
+    ) {
+        let (uuid, token_type, label) = match greeting {
+            Some(g) => (g.uuid.as_str(), g.token_type, g.label.as_str()),
+            None => ("", "", ""),
+        };
+        self.emit(SEV_INFO, "close", |event| {
+            let mut event = event
+                .str("uuid", uuid)
+                .str("token", token_type)
+                .str("secret", label)
+                .bool("tls", self.tls)
+                .str("end", end)
+                .float("duration_ms", duration.as_secs_f64() * 1000.0)
+                .int("commands", u64::from(stats.commands));
+            if stats.download_bytes > 0 {
+                event = event
+                    .int("dl_bytes", stats.download_bytes)
+                    .float("dl_ms", ns_to_ms(stats.download_ns))
+                    .float("dl_mbps", mbps(stats.download_bytes, stats.download_ns));
+            }
+            if stats.upload_bytes > 0 {
+                event = event
+                    .int("ul_bytes", stats.upload_bytes)
+                    .float("ul_ms", ns_to_ms(stats.upload_ns))
+                    .float("ul_mbps", mbps(stats.upload_bytes, stats.upload_ns));
+            }
+            if stats.ping_count > 0 {
+                event = event
+                    .int("ping_count", u64::from(stats.ping_count))
+                    .float("ping_min_ms", ns_to_ms(stats.ping_min_ns))
+                    .float("ping_max_ms", ns_to_ms(stats.ping_max_ns));
+            }
+            event
+        });
+    }
+
+    /// Send an event of this connection, if there is a collector.
+    fn emit(&self, severity: u8, name: &str, fields: impl FnOnce(Json) -> Json) {
+        if let Some(sink) = &self.sink {
+            let event = Json::new().str("event", name).int("conn", self.id as u64);
+            sink.emit(severity, name, fields(event));
+        }
     }
 }
 

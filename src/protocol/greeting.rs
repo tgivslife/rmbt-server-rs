@@ -8,7 +8,7 @@ use crate::config::{
     Config, SecretKey,
     constants::{CHUNK_SIZE, GREETING, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE},
 };
-use crate::events::EventSink;
+use crate::events::{AuthResult, ConnInfo};
 use crate::protocol::token::{TokenResult, validate_token};
 use crate::stream::Stream;
 
@@ -37,16 +37,16 @@ pub struct Greeting {
 ///
 /// Returns a [`Greeting`] (uuid, token type, secret label) on success, `None` if the client sent
 /// QUIT instead of a token, or an `io::Error` if authentication fails or the connection drops.
-/// When `sink` is set, an `auth` event describing the token validity is emitted here (both on
-/// accept and on rejection).
+/// An `auth` event describing the token validity is emitted here (both on accept and on
+/// rejection).
 pub fn run_greeting(
     stream: &mut Stream,
-    conn_id: usize,
+    conn: &ConnInfo,
     config: &Config,
     keys: &[SecretKey],
-    sink: Option<&EventSink>,
-    client: &str,
 ) -> io::Result<Option<Greeting>> {
+    let conn_id = conn.id;
+
     // ── Send version string and token prompt ──────────────────────────────────
     stream.write_line(GREETING)?;
     stream.write_line("ACCEPT TOKEN QUIT\n")?;
@@ -97,34 +97,14 @@ pub fn run_greeting(
         match validate_token(token_value, keys, conn_id, source_ip, config.v2_only) {
             TokenResult::Accepted { sleep_secs, label } => {
                 info!("[conn {conn_id}] valid token; uuid={uuid} key='{label}'");
-                if let Some(s) = sink {
-                    s.auth(
-                        conn_id,
-                        client,
-                        &uuid,
-                        token_type,
-                        "accepted",
-                        Some(&label),
-                        None,
-                    );
-                }
+                conn.report_auth(&uuid, token_type, AuthResult::Accepted { label: &label });
                 // Wait if the client connected slightly before the allowed start time.
                 stream.tcp().wait(Duration::from_secs(sleep_secs))?;
                 label
             }
             rejected => {
                 let reason = reject_reason(&rejected);
-                if let Some(s) = sink {
-                    s.auth(
-                        conn_id,
-                        client,
-                        &uuid,
-                        token_type,
-                        "rejected",
-                        None,
-                        Some(reason),
-                    );
-                }
+                conn.report_auth(&uuid, token_type, AuthResult::Rejected { reason });
                 let _ = stream.write_line("ERR\n");
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -134,17 +114,7 @@ pub fn run_greeting(
         }
     } else {
         info!("[conn {conn_id}] token NOT CHECKED; uuid={uuid}");
-        if let Some(s) = sink {
-            s.auth(
-                conn_id,
-                client,
-                &uuid,
-                token_type,
-                "not_checked",
-                None,
-                None,
-            );
-        }
+        conn.report_auth(&uuid, token_type, AuthResult::NotChecked);
         String::new()
     };
 

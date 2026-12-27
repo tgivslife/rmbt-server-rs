@@ -1,11 +1,12 @@
 use std::io::ErrorKind;
 use std::net::Shutdown;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rmbt_server::config::constants::GREETING;
 use rmbt_server::config::{Config, SecretKey};
-use rmbt_server::events::EventSink;
+use rmbt_server::events::{ConnInfo, EventSink};
 use rmbt_server::protocol::greeting::run_greeting;
 
 use crate::support::client::{Client, session};
@@ -22,11 +23,20 @@ fn accepted(uuid: &str, token_type: &'static str, label: &str) -> Outcome {
     Ok(Some((uuid.into(), token_type, label.into())))
 }
 
+fn conn(sink: Option<EventSink>) -> ConnInfo {
+    ConnInfo {
+        id: 1,
+        client: "127.0.0.*".into(),
+        tls: false,
+        sink: sink.map(Arc::new),
+    }
+}
+
 /// Run the greeting against a client that does what `talk` says.
 fn greet(
     over_websocket: bool,
     config: &Config,
-    sink: Option<&EventSink>,
+    sink: Option<EventSink>,
     talk: impl FnOnce(&mut Client),
 ) -> Outcome {
     let keys = [
@@ -39,10 +49,11 @@ fn greet(
             label: "new".into(),
         },
     ];
+    let conn = conn(sink);
     let (mut client, mut stream) = session(over_websocket);
     thread::scope(|scope| {
         let served = scope.spawn(move || {
-            run_greeting(&mut stream, 1, config, &keys, sink, "127.0.0.*")
+            run_greeting(&mut stream, &conn, config, &keys)
                 .map(|g| g.map(|g| (g.uuid, g.token_type, g.label)))
                 .map_err(|e| e.kind())
         });
@@ -143,7 +154,7 @@ fn a_refused_client_need_not_wait_for_the_answer() {
         let (mut client, mut stream) = session(false);
         let tcp = stream.tcp().clone();
         let served = thread::spawn(move || {
-            run_greeting(&mut stream, 1, &Config::default(), &[], None, "127.0.0.*")
+            run_greeting(&mut stream, &conn(None), &Config::default(), &[])
                 .err()
                 .map(|e| e.kind())
         });
@@ -246,7 +257,7 @@ fn auth_events_tell_the_result() {
         let _ = greet(
             false,
             config,
-            Some(&sink),
+            Some(sink),
             say(&format!("TOKEN {token}"), answer),
         );
         let expected = format!(

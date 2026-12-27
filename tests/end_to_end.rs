@@ -298,7 +298,7 @@ fn hsts_is_sent_over_tls_only() {
 #[test]
 fn a_measurement_is_reported_to_syslog() {
     let (_, collector) = Collector::new();
-    let p = Program::start(&["--syslog", &collector.addr()]);
+    let p = Program::start(&["--syslog", &collector.addr(), "-l", "127.0.0.1:0"]);
     let (id, startup) = next_event(&collector);
     assert_eq!(id, "lifecycle");
     assert_eq!(
@@ -307,7 +307,7 @@ fn a_measurement_is_reported_to_syslog() {
             &startup["tcp_listeners"],
             &startup["tls_listeners"]
         ),
-        (&4.into(), &1.into(), &1.into())
+        (&4.into(), &2.into(), &1.into())
     );
 
     measure(&mut Client::connect(connect(p.tcp), false), &token());

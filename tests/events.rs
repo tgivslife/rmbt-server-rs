@@ -2,9 +2,11 @@
 
 //! The events are checked as a collector receives them: sent to a UDP socket of the test.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use rmbt_server::events::{ConnStats, EventSink};
+use rmbt_server::events::{AuthResult, ConnInfo, ConnStats, EventSink};
+use rmbt_server::protocol::greeting::Greeting;
 
 use crate::support::net::Collector;
 
@@ -21,9 +23,9 @@ struct Event {
 }
 
 /// Run `send` with a sink and return the one event it sends.
-fn receive(send: impl FnOnce(&EventSink)) -> Event {
+fn receive(send: impl FnOnce(Arc<EventSink>)) -> Event {
     let (sink, collector) = Collector::new();
-    send(&sink);
+    send(Arc::new(sink));
     let frame = collector.next();
     let mut fields = frame.splitn(8, ' ').map(str::to_string);
     let mut next = || {
@@ -43,20 +45,23 @@ fn receive(send: impl FnOnce(&EventSink)) -> Event {
     }
 }
 
+fn conn(id: usize, client: &str, tls: bool, sink: Arc<EventSink>) -> ConnInfo {
+    ConnInfo {
+        id,
+        client: client.into(),
+        tls,
+        sink: Some(sink),
+    }
+}
+
 fn close_body(stats: &ConnStats) -> String {
-    receive(|s| {
-        s.close(
-            7,
-            "some-uuid",
-            "v2",
-            "prod",
-            true,
-            Duration::from_micros(18_482),
-            stats,
-            "quit",
-        );
-    })
-    .body
+    let greeting = Greeting {
+        uuid: "some-uuid".into(),
+        token_type: "v2",
+        label: "prod".into(),
+    };
+    let time = Duration::from_micros(18_482);
+    receive(|s| conn(7, "c", true, s).report_close(Some(&greeting), time, stats, "quit")).body
 }
 
 #[test]
@@ -70,7 +75,7 @@ fn json_escapes_quotes_and_controls() {
 
 #[test]
 fn json_builder_emits_object() {
-    let e = receive(|s| s.connect(3, "203.0.113.*", true));
+    let e = receive(|s| conn(3, "203.0.113.*", true, s).report_connect());
     assert_eq!(
         e.body,
         r#"{"event":"connect","conn":3,"client":"203.0.113.*","tls":true}"#
@@ -112,7 +117,7 @@ fn stats_track_min_ping_and_totals() {
 
 #[test]
 fn the_envelope_follows_rfc_5424() {
-    let e = receive(|s| s.connect(1, "198.51.100.*", false));
+    let e = receive(|s| conn(1, "198.51.100.*", false, s).report_connect());
     assert_eq!(e.pri, "<134>1"); // facility local0, severity info, version 1
     assert_eq!(e.app_name, "rmbt-server");
     assert_eq!(e.procid, std::process::id().to_string());
@@ -146,7 +151,8 @@ fn startup_reports_version_and_listeners() {
 
 #[test]
 fn auth_names_the_key_or_the_reason() {
-    let ok = receive(|s| s.auth(1, "c", "u", "v2", "accepted", Some("prod"), None));
+    let accepted = AuthResult::Accepted { label: "prod" };
+    let ok = receive(|s| conn(1, "c", false, s).report_auth("u", "v2", accepted));
     assert_eq!((ok.pri.as_str(), ok.msgid.as_str()), ("<134>1", "auth"));
     assert_eq!(
         ok.body,
@@ -154,7 +160,8 @@ fn auth_names_the_key_or_the_reason() {
     );
 
     // A rejection is sent as a notice, one level above info.
-    let no = receive(|s| s.auth(1, "c", "u", "v1", "rejected", None, Some("too_late")));
+    let rejected = AuthResult::Rejected { reason: "too_late" };
+    let no = receive(|s| conn(1, "c", false, s).report_auth("u", "v1", rejected));
     assert_eq!(no.pri, "<133>1");
     assert_eq!(
         no.body,

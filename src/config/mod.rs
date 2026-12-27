@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use constants::{LOGIN_LIMIT_SECS, UPLOAD_LIMIT_SECS};
+use constants::{LOGIN_LIMIT_SECS, SOCKET_TIMEOUT_SECS, UPLOAD_LIMIT_SECS};
 
 pub mod constants;
 pub mod parser;
@@ -53,6 +53,8 @@ pub struct Config {
     pub login_limit: Duration,
     /// See `UPLOAD_LIMIT_SECS`.
     pub upload_limit: Duration,
+    /// See `SOCKET_TIMEOUT_SECS`.
+    pub socket_timeout: Duration,
 
     // ── Token authentication ──────────────────────────────────────────────────
     /// Path to the secret.key file (multi-key, one per line).
@@ -86,6 +88,7 @@ impl Default for Config {
             num_workers: 200,
             login_limit: Duration::from_secs(LOGIN_LIMIT_SECS),
             upload_limit: Duration::from_secs(UPLOAD_LIMIT_SECS),
+            socket_timeout: Duration::from_secs(SOCKET_TIMEOUT_SECS),
             secret_key_path: "secret.key".to_string(),
             check_token: true,
             v2_only: false,

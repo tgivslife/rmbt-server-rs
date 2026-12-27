@@ -1,5 +1,7 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+mod connection;
+
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -9,37 +11,12 @@ use std::time::{Duration, Instant};
 
 use rmbt_server::config::Config;
 use rmbt_server::config::constants::GREETING;
-use rmbt_server::server::{Server, anonymise_addr, catch_panic};
+use rmbt_server::server::Server;
 use rustls::version::TLS13;
 
 use crate::support::client::Client;
 use crate::support::net::{Collector, TempFile, TestCert, connect, next_event};
 use crate::support::{make_test_token, now_secs};
-
-#[test]
-fn ipv4_drops_last_octet() {
-    let addr: SocketAddr = "203.0.113.42:8080".parse().unwrap();
-    assert_eq!(anonymise_addr(&addr), "203.0.113.*");
-}
-
-#[test]
-fn ipv6_keeps_only_first_48_bits() {
-    let addr: SocketAddr = "[2001:db8:85a3:8d3:1319:8a2e:370:7348]:443"
-        .parse()
-        .unwrap();
-    assert_eq!(anonymise_addr(&addr), "2001:db8:85a3:*");
-}
-#[test]
-fn a_panic_becomes_an_end_reason() {
-    let mut commands = 0;
-    assert_eq!(catch_panic(1, || "quit"), "quit");
-    let reason = catch_panic(1, || {
-        commands += 1;
-        panic!("on purpose, for this test")
-    });
-    // What was counted until then is still there for the close event.
-    assert_eq!((reason, commands), ("panic", 1));
-}
 
 // ── A running server ────────────────────────────────────────────────────────────
 
@@ -67,14 +44,14 @@ impl Running {
         };
         let (sink, events) = Collector::new();
         let any = ["127.0.0.1:0".parse().unwrap()];
-        let (server, tcp, tls) = Server::new(config, &any, &any, Some(Arc::new(sink))).unwrap();
+        let server = Server::new(config, &any, &any, Some(Arc::new(sink))).unwrap();
         Self {
-            tcp: tcp[0].local_addr().unwrap(),
-            tls: tls[0].local_addr().unwrap(),
+            tcp: server.listeners.tcp[0].local_addr().unwrap(),
+            tls: server.listeners.tls[0].local_addr().unwrap(),
             cert,
             events,
             stop: server.shutdown_signal(),
-            thread: thread::spawn(move || server.run(tcp, tls).unwrap()),
+            thread: thread::spawn(move || server.run().unwrap()),
         }
     }
 
@@ -207,6 +184,27 @@ fn an_upload_has_a_time_limit() {
     drip(c.into_inner(), &[0; 4096]);
     let took = start.elapsed();
     assert!((950..2500).contains(&took.as_millis()), "{took:?}");
+    assert_eq!(server.ends(1), ["timeout"]);
+}
+
+/// After the login, nothing else ends a client that keeps its connection open and does nothing.
+#[test]
+fn a_silent_client_is_ended() {
+    let server = Running::start(&Config {
+        socket_timeout: Duration::from_secs(1),
+        ..workers(2)
+    });
+    let client = || log_in(Client::connect(connect(server.tcp), false), 0);
+    let start = Instant::now();
+    // One sends no command, the other does not read its download.
+    let _silent = client();
+    let mut stalled = client();
+    stalled.send("GETTIME 30");
+    assert_eq!(server.ends(1), ["timeout"]);
+    let took = start.elapsed();
+    assert!((950..2500).contains(&took.as_millis()), "{took:?}");
+    // The download may take longer: on Linux, the limit starts again as long as the system still
+    // takes a part of the data.
     assert_eq!(server.ends(1), ["timeout"]);
 }
 
