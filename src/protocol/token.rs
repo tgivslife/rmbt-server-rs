@@ -1,10 +1,7 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use hmac::{Hmac, KeyInit, Mac};
 use log::{debug, error, info};
-use sha1::Sha1;
-use sha2::Sha256;
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,9 +9,7 @@ use crate::config::{
     SecretKey,
     constants::{MAX_ACCEPT_EARLY, MAX_ACCEPT_LATE},
 };
-
-type HmacSha1 = Hmac<Sha1>;
-type HmacSha256 = Hmac<Sha256>;
+use crate::signature::{self, mapped_ipv6};
 
 /// Result of token validation.
 #[derive(Debug)]
@@ -130,10 +125,12 @@ fn match_v1<'t, 'k>(
     // The signed message is exactly "UUID_TIMESTAMP".
     let message = format!("{uuid}_{ts_str}");
 
-    if let Some(key) = keys
-        .iter()
-        .find(|k| hmac_sha1_b64(k.key.as_bytes(), message.as_bytes()) == hmac_b64)
-    {
+    // What is not base64 is no signature of any key.
+    let key = B64.decode(hmac_b64).ok().and_then(|signature| {
+        keys.iter()
+            .find(|key| signature::sha1_matches(key, message.as_bytes(), &signature))
+    });
+    if let Some(key) = key {
         Ok((uuid, start_time, key))
     } else {
         error!("[conn {conn_id}] token rejected: HMAC mismatch for uuid={uuid}");
@@ -232,14 +229,12 @@ enum V2Match {
 
 fn match_v2(bytes: &[u8], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V2Match {
     let (time_bytes, packet_hash, ip_hash) = (&bytes[0..4], &bytes[4..12], &bytes[12..16]);
-    let kb = key.key.as_bytes();
-    let own_packet = hmac_sha256(kb, &[time_bytes]);
-    if own_packet[..8] != *packet_hash {
+    if !signature::sha256_starts_with(key, &[time_bytes], packet_hash) {
         debug!(
             "[conn {}] v2 key '{}': time HMAC no match (own {})",
             conn_id,
             key.label,
-            hex(&own_packet[..8])
+            hex(&signature::sha256(key, &[time_bytes])[..8])
         );
         return V2Match::TimeMismatch;
     }
@@ -248,13 +243,12 @@ fn match_v2(bytes: &[u8], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V
         conn_id, key.label
     );
 
-    let own_ip = hmac_sha256(kb, &[time_bytes, ip16]);
-    if own_ip[..4] == *ip_hash {
+    if signature::sha256_starts_with(key, &[time_bytes, ip16], ip_hash) {
         debug!(
             "[conn {}] v2 key '{}': ip HMAC matches (own {})",
             conn_id,
             key.label,
-            hex(&own_ip[..4])
+            hex(ip_hash)
         );
         V2Match::Ok
     } else {
@@ -262,7 +256,7 @@ fn match_v2(bytes: &[u8], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V
             "[conn {}] v2 key '{}': ip HMAC MISMATCH (own {} token {})",
             conn_id,
             key.label,
-            hex(&own_ip[..4]),
+            hex(&signature::sha256(key, &[time_bytes, ip16])[..4]),
             hex(ip_hash)
         );
         V2Match::IpMismatch
@@ -378,39 +372,6 @@ fn reconstruct_time(time_u32: u32, now: i64) -> i64 {
         t += PERIOD;
     }
     t
-}
-
-/// Client source address as IPv4-mapped IPv6 (`::ffff:a.b.c.d` for IPv4), 16 bytes —
-/// matching `makeToken.py` and the control server's `RmbtUdpTokenFactory`.
-fn mapped_ipv6(ip: IpAddr) -> [u8; 16] {
-    match ip {
-        IpAddr::V6(a) => a.octets(),
-        IpAddr::V4(a) => {
-            let o = a.octets();
-            let mut m = [0u8; 16];
-            m[10] = 0xff;
-            m[11] = 0xff;
-            m[12..16].copy_from_slice(&o);
-            m
-        }
-    }
-}
-
-fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
-    for p in parts {
-        mac.update(p);
-    }
-    let out = mac.finalize().into_bytes();
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&out);
-    arr
-}
-
-fn hmac_sha1_b64(key: &[u8], msg: &[u8]) -> String {
-    let mut mac = HmacSha1::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(msg);
-    B64.encode(mac.finalize().into_bytes())
 }
 
 /// Lower-case hex of a byte slice, for debug logging.

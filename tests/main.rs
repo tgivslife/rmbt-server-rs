@@ -18,6 +18,7 @@ mod http;
 mod logger;
 mod protocol;
 mod server;
+mod signature;
 mod stream;
 mod support;
 mod tls;

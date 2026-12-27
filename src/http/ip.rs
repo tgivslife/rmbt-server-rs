@@ -1,18 +1,15 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
-use sha2::Sha256;
 use std::io::{self, Read};
 use std::net::IpAddr;
 
 use super::{Request, Response};
 use crate::config::SecretKey;
 use crate::protocol::token::{TokenResult, check_ip_token};
+use crate::signature::{self, mapped_ipv6};
 use crate::stream::Transport;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Upper bound for the request body; real requests are a few hundred bytes.
 const MAX_BODY: u64 = 8192;
@@ -217,7 +214,7 @@ pub fn ip_response(
                     "invalid token: malformed open test UUID".to_string(),
                 )
             })?;
-            let signature = ip_signature(checked.key.key.as_bytes(), public, &uuid);
+            let signature = ip_signature(checked.key, public, &uuid);
             json.push_str(&format!(
                 r#","matching_ip":{},"signature":"{}""#,
                 checked.matching_ip,
@@ -249,15 +246,8 @@ fn token_error(rejected: &TokenResult) -> String {
 /// IPv6 (IPv4 as IPv4-mapped `::ffff:a.b.c.d`, as in the v2 token) and
 /// `uuid16` the 16 bytes of the open test UUID from the token.  No salt is
 /// needed: the open test UUID is random and unique per test.
-fn ip_signature(key: &[u8], ip: IpAddr, open_test_uuid: &[u8; 16]) -> [u8; 32] {
-    let ip16 = match ip {
-        IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
-        IpAddr::V6(v6) => v6.octets(),
-    };
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(&ip16);
-    mac.update(open_test_uuid);
-    mac.finalize().into_bytes().into()
+fn ip_signature(key: &SecretKey, ip: IpAddr, open_test_uuid: &[u8; 16]) -> [u8; 32] {
+    signature::sha256(key, &[&mapped_ipv6(ip), open_test_uuid])
 }
 
 /// Parse a UUID in canonical form (`8-4-4-4-12` hex digits) into its 16 bytes.

@@ -4,5 +4,6 @@ pub mod http;
 pub mod logger;
 pub mod protocol;
 pub mod server;
+pub mod signature;
 pub mod stream;
 pub mod tls;

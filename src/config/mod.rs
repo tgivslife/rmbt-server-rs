@@ -1,6 +1,7 @@
 // Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use log::LevelFilter;
+use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -12,12 +13,21 @@ pub mod parser;
 /// A single HMAC secret key loaded from the `secret.key` file.
 /// The C reference supports multiple keys (for key rotation) each with a label
 /// that is printed in logs when that key successfully validates a token.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SecretKey {
-    /// The raw key bytes used for HMAC-SHA1 computation.
+    /// The raw key bytes, for HMAC-SHA1 and HMAC-SHA256.
     pub key: String,
     /// Human-readable label printed in logs on successful validation.
     pub label: String,
+}
+
+/// Without the key, so that it cannot get into a log by accident.
+impl fmt::Debug for SecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("SecretKey")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Runtime configuration, built entirely from command-line arguments.

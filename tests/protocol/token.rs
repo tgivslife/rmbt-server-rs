@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use rmbt_server::config::SecretKey;
 use rmbt_server::config::constants::{MAX_ACCEPT_EARLY, MAX_ACCEPT_LATE};
 use rmbt_server::protocol::token::{TokenResult, check_ip_token, validate_token};
@@ -322,6 +323,61 @@ fn v1_golden_token_crypto_valid_but_old() {
 }
 
 // ── Not covered by the original's tests ─────────────────────────────────────────
+
+/// The signature is compared as bytes, but only its usual spelling counts.
+#[test]
+fn v1_signature_has_only_one_spelling() {
+    let result = |token: &str| validate_token(token, &keys(SEED), 0, None, false);
+    assert!(matches!(result(V1_GOLDEN), TokenResult::TooLate { .. }));
+
+    let (signed, signature) = V1_GOLDEN.rsplit_once('_').unwrap();
+    let start = signature.strip_suffix("A=").unwrap();
+    for other in [
+        // The last letter before the "=" has two bits to spare.
+        format!("{start}B="),
+        format!("{start}A"),
+        format!("{start}A=="),
+        format!("{signature}\r"),
+        format!(" {signature}"),
+        signature.replace('+', "-").replace('/', "_"),
+        String::new(),
+        // The first 15 bytes.
+        signature[..20].to_string(),
+    ] {
+        let token = format!("{signed}_{other}");
+        assert!(
+            matches!(result(&token), TokenResult::InvalidHmac),
+            "{token:?}"
+        );
+    }
+}
+
+/// Each byte of a signature counts, the last one as much as the first.
+#[test]
+fn a_changed_signature_is_rejected() {
+    let ip: IpAddr = "62.1.2.3".parse().unwrap();
+    let result = |token: &str| validate_token(token, &keys(SEED), 0, Some(ip), false);
+
+    let (signed, signature) = V1_GOLDEN.rsplit_once('_').unwrap();
+    for i in 0..20 {
+        let mut bytes = B64.decode(signature).unwrap();
+        bytes[i] ^= 1;
+        let token = format!("{signed}_{}", B64.encode(bytes));
+        assert!(matches!(result(&token), TokenResult::InvalidHmac), "{i}");
+    }
+    for i in 0..16 {
+        let mut bytes = B64.decode(V2_GOLDEN).unwrap();
+        bytes[i] ^= 1;
+        let result = result(&wrap_v2(&B64.encode(bytes)));
+        // Time and its signature, then that of the address.
+        let expected = if i < 12 {
+            matches!(result, TokenResult::InvalidHmac)
+        } else {
+            matches!(result, TokenResult::InvalidIp)
+        };
+        assert!(expected, "{i}: {result:?}");
+    }
+}
 
 #[test]
 fn the_label_is_that_of_the_matching_key() {
