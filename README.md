@@ -87,7 +87,8 @@ docker run -d --name rmbt-server --network host --stop-timeout 15 --restart unle
 ```
 
 - **`--network host`:** the server uses the network of the machine directly. Otherwise it may see an
-  address of Docker instead of the one of the client, and then refuses v2 tokens.
+  address of Docker instead of the one of the client. Then it refuses v2 tokens, and all clients share
+  the [limit for one address](#limits).
 - **Not root:** the server runs as user 10001. This user has to be able to read the files, and cannot
   open ports below 1024 with `--network host`.
 - **Your own image:** `docker build -t rmbt-server .`
@@ -100,8 +101,8 @@ docker run -d --name rmbt-server --network host --stop-timeout 15 --restart unle
 certain label. How to use it is at the top of the file. If you write your own:
 
 - **Address of the client:** use `hostNetwork`, or a Service with `externalTrafficPolicy: Local`. With
-  other Services and behind an Ingress the server sees an address of the cluster, and refuses v2
-  tokens.
+  other Services and behind an Ingress the server sees an address of the cluster. Then it refuses v2
+  tokens, and all clients share the [limit for one address](#limits).
 - **Health checks:** do not use `/version` for a `livenessProbe`. It does not answer while all workers are
   busy, and Kubernetes would then end running measurements.
 - **CPU:** set no limit, and run nothing else on the machine if possible. Otherwise the results are too
@@ -175,7 +176,7 @@ It does not apply to `/ip`, which always needs the v1 part.
 | What | Limit |
 |---|---|
 | Connections at the same time | One per worker (`-t`). A measurement usually has several. |
-| Connections waiting for a free worker | 8 per worker, at most 4,096, and three quarters of that from one address. More are closed at once. |
+| Connections waiting for a free worker | 8 per worker, at most 4,096. One address can take three quarters of these places, but always 20. More are closed at once. |
 | Workers that serve one address without having a token from it yet | A quarter, at least 20 (`--logins-per-address`). More connections are closed. |
 | Time until the client has sent its token | 30 s |
 | One upload | 60 s |
@@ -192,9 +193,10 @@ at warn level.
   behind it as well, until its connections have ended.
 - **IPv6:** all addresses of a /56 count as one. A home connection often has that many, but up to 256
   phones can share one too. Whoever has a larger block, such as a /48, can get around the limit.
-- **Behind a proxy or an Ingress** all clients may come from the same address. Set a higher limit, or `0`
-  for none, also in the queue.
-- **With 20 workers or fewer** the default does not help. Set a lower limit.
+- **Behind a proxy, an Ingress or some Services of Kubernetes, or in Docker without `--network host`,** all
+  clients may come from the same address. Set a higher limit, or `0` for none, also in the queue.
+- **With 20 workers or fewer** the default does not help. Set a lower limit. With 1 or 2 workers, one
+  address can still fill the queue, whatever the limit is.
 
 It does not help against many addresses at once, nor against clients with a valid token.
 
