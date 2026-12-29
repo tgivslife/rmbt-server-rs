@@ -29,7 +29,7 @@ pub struct Greeting {
 /// CHUNKSIZE line:
 ///
 /// ```text
-/// S → C:  RMBTv1.3.5\n
+/// S → C:  RMBTv1.10.1\n
 /// S → C:  ACCEPT TOKEN QUIT\n
 /// C → S:  TOKEN <uuid>_<ts>_<hmac>\n
 /// S → C:  OK\n                           (on success)

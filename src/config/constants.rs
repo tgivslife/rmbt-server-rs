@@ -2,11 +2,10 @@
 
 // Protocol constants matching the RMBT specification and the C reference (config.h).
 
-/// Version string sent to clients in the greeting line.
-///
-/// The version is resolved at build time (see `build.rs`): "0.0.0-dev" for
-/// untagged builds, the git tag for release builds.
-pub const GREETING: &str = concat!("RMBTv", env!("RMBT_SERVER_VERSION"), "\n");
+/// The first line that a client gets. It has the version of open-rmbt-server whose protocol this
+/// is, not the version of this program: RTR's web client uses chunks of more than 4 KiB only if it
+/// starts with `RMBTv1.`, and measures too little on fast lines otherwise.
+pub const GREETING: &str = "RMBTv1.10.1\n";
 
 /// Default TLS listen port, used for the `[::]` and `0.0.0.0` listeners when
 /// no `-L` address is given on the command line.

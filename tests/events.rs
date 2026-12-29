@@ -137,10 +137,7 @@ fn the_envelope_follows_rfc_5424() {
 fn startup_reports_version_and_listeners() {
     let e = receive(|s| s.startup(200, 1, 2));
     assert_eq!((e.pri.as_str(), e.msgid.as_str()), ("<134>1", "lifecycle"));
-    let version = rmbt_server::config::constants::GREETING
-        .trim()
-        .strip_prefix("RMBTv")
-        .unwrap();
+    let version = env!("RMBT_SERVER_VERSION");
     assert_eq!(
         e.body,
         format!(

@@ -203,6 +203,11 @@ or `stop_grace_period: 15s` in Compose.
 {"version":"v0.0.0-dev(main)"}
 ```
 
+Clients of a measurement see another number: the server always greets them with `RMBTv1.10.1`, the
+version of the original whose protocol it has. RTR's web client uses large chunks only with a server of
+version 1, and measures too little on fast lines otherwise. Clients send this number to the control
+server with their results.
+
 `POST /ip` tells a client which address the server sees, for example to find out about NAT. Both fields
 are optional:
 
@@ -293,6 +298,7 @@ and the tokens in
 - Downloads with small chunks are faster, as many chunks are sent at once.
 - The log has no tokens and no signatures.
 - Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact.
+- The greeting has a fixed version, see [above](#version-and-ip).
 
 ## License
 

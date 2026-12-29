@@ -2,11 +2,11 @@
 
 // Resolve the version embedded in the binary at build time.
 //
-// The version reported by the server (greeting string, logs, `--version`,
-// structured events) is not hardcoded in the source. Both the greeting and the
-// package version fall back to "0.0.0-dev" (see Cargo.toml) and are overwritten
-// here with the current git tag, so a release binary reports the tag it was
-// built from.
+// The version reported by the server (logs, `--version`, `/version`, structured
+// events) is not hardcoded in the source. It falls back to the package version
+// "0.0.0-dev" (see Cargo.toml) and is overwritten here with the current git tag,
+// so a release binary reports the tag it was built from. The greeting has another
+// version, see `GREETING`.
 //
 // Resolution order:
 //   1. `RMBT_SERVER_VERSION` env var — set by CI from the release tag (deterministic,
@@ -14,8 +14,8 @@
 //   2. `git describe --tags` — the nearest tag for local/tagged builds.
 //   3. `CARGO_PKG_VERSION` ("0.0.0-dev") — the hardcoded fallback.
 //
-// A single leading `v` is stripped (tags are `v1.7.0`) so the greeting reads
-// `RMBTv1.7.0`, not `RMBTvv1.7.0`.
+// A single leading `v` is stripped (tags are `v1.7.0`) so `/version` reads
+// `v1.7.0`, not `vv1.7.0`.
 //
 // The git branch (for `/version`) is resolved the same way: `RMBT_SERVER_BRANCH`
 // env var, then `git rev-parse --abbrev-ref HEAD`, else empty (e.g. detached

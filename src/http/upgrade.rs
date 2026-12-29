@@ -84,7 +84,7 @@ pub fn detect_and_upgrade(
             // Browser or health-check request with no Upgrade header.
             // Send 426 so the client gets a clean HTTP response instead of a
             // dangling TLS connection, then close.
-            let version = GREETING.trim(); // e.g. "RMBTv1.7.0"
+            let version = GREETING.trim();
             let _ = Response::new("426 Upgrade Required")
                 .connection_header("Upgrade", "RMBT, websocket")
                 .body("text/plain", format!("RMBT measurement server - {version}"))
