@@ -1,4 +1,4 @@
-// Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
+// Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use log::debug;

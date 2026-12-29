@@ -1,4 +1,4 @@
-// Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
+// Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use log::{error, info};
 use std::io;
@@ -29,7 +29,7 @@ pub struct Greeting {
 /// CHUNKSIZE line:
 ///
 /// ```text
-/// S → C:  RMBTv1.10.1\n
+/// S → C:  RMBTv<version>\n
 /// S → C:  ACCEPT TOKEN QUIT\n
 /// C → S:  TOKEN <uuid>_<ts>_<hmac>\n
 /// S → C:  OK\n                           (on success)

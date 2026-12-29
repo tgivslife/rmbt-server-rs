@@ -1,4 +1,4 @@
-// Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
+// Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 //! Structured per-connection event logging to a remote collector over UDP syslog
 //! (RFC 5424), for ingestion into ELK.

@@ -1,4 +1,4 @@
-// Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
+// Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 //! The events are checked as a collector receives them: sent to a UDP socket of the test.
 

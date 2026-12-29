@@ -1,4 +1,4 @@
-// Based on open-rmbt-server v1.10.1 by RTR-NetTest (Apache-2.0), modified. See NOTICE.
+// Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 //! Starting and stopping the server. One thread accepts the connections (`listener`), a fixed
 //! number of others serve them (`workers`), each one connection at a time (`connection`).
