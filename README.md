@@ -118,6 +118,7 @@ certain label. How to use it is at the top of the file. If you write your own:
 | `--hsts` | Tell browsers to use only HTTPS for this host, for one year. |
 | `-S PATH` | Key file. Default: `secret.key`. |
 | `-t N` | Number of workers, which is how many connections are served at the same time. Default: 200. |
+| `--logins-per-address N` | How many workers one address may hold [without a login](#limits). Default: a quarter of them, at least 20. `0` turns the limit off. |
 | `--no-token-check` | Accept any token for a measurement. Only for tests. `/ip` still checks tokens. |
 | `--v2-only` | Accept only [v2 tokens](#tokens) for a measurement. Does not apply to `/ip`. |
 | `-log LEVEL` | `error`, `warn`, `info`, `debug`, `trace` or `off`. Default: `off`. |
@@ -174,12 +175,28 @@ It does not apply to `/ip`, which always needs the v1 part.
 | What | Limit |
 |---|---|
 | Connections at the same time | One per worker (`-t`). A measurement usually has several. |
-| Connections waiting for a free worker | 8 per worker, at most 4,096. More are closed at once. |
+| Connections waiting for a free worker | 8 per worker, at most 4,096, and three quarters of that from one address. More are closed at once. |
+| Workers that serve one address without having a token from it yet | A quarter, at least 20 (`--logins-per-address`). More connections are closed. |
 | Time until the client has sent its token | 30 s |
 | One upload | 60 s |
 | One download | 30 s or 300,000 chunks |
 | Client that neither sends nor reads anything | 30 s; on Linux about 60 s during a download |
 | Size of a chunk | 4 KiB to 4 MiB |
+
+A single computer could otherwise hold all workers with connections that send nothing. A client sends its
+token within moments and then no longer counts, so many users can share an address. Requests for
+`/version` and `/ip` count too. If an address reaches a limit, the log has `refusing connections from ...`
+at warn level.
+
+- **Shared addresses:** if one computer behind an address reaches the limit, the server refuses the others
+  behind it as well, until its connections have ended.
+- **IPv6:** all addresses of a /56 count as one. A home connection often has that many, but up to 256
+  phones can share one too. Whoever has a larger block, such as a /48, can get around the limit.
+- **Behind a proxy or an Ingress** all clients may come from the same address. Set a higher limit, or `0`
+  for none, also in the queue.
+- **With 20 workers or fewer** the default does not help. Set a lower limit.
+
+It does not help against many addresses at once, nor against clients with a valid token.
 
 ## Stopping
 
@@ -294,6 +311,7 @@ and the tokens in
   - `-t 0`, or an option without its value
 - A connection waits only if all workers are busy, not if a certain one is.
 - The login and each upload have a time limit, so that slow clients cannot hold the workers.
+- One address can only have a [limited number](#limits) of connections without a login.
 - SIGTERM works like Ctrl+C, and open connections can finish.
 - Downloads with small chunks are faster, as many chunks are sent at once.
 - The log has no tokens and no signatures.

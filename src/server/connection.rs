@@ -9,6 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use super::Shared;
+use super::address_limit::Counted;
 use crate::events::{ConnInfo, ConnStats};
 use crate::http::{Upgrade, detect_and_upgrade};
 use crate::protocol::{
@@ -30,7 +31,7 @@ struct Outcome {
 
 /// Serve the client until one side ends the connection. However that happens, there is exactly
 /// one `close` event.
-pub(super) fn serve(conn: &ConnInfo, tcp: Tcp, shared: &Shared) {
+pub(super) fn serve(conn: &ConnInfo, tcp: Tcp, shared: &Shared, login: Counted) {
     info!("[conn {}] connection from {}", conn.id, conn.client);
     conn.report_connect();
 
@@ -38,7 +39,7 @@ pub(super) fn serve(conn: &ConnInfo, tcp: Tcp, shared: &Shared) {
     tcp.set_time_limit(Some(shared.config.login_limit));
     let mut outcome = Outcome::default();
     let end = catch_panic(conn.id, || {
-        match session(conn, &tcp, shared, &mut outcome) {
+        match session(conn, &tcp, shared, login, &mut outcome) {
             Ok(()) => "quit",
             Err(end) => end,
         }
@@ -77,12 +78,16 @@ fn session(
     conn: &ConnInfo,
     tcp: &Tcp,
     shared: &Shared,
+    login: Counted,
     outcome: &mut Outcome,
 ) -> Result<(), EndReason> {
     set_timeouts(conn, tcp, shared)?;
     let transport = open_transport(conn, tcp, shared)?;
     let mut stream = upgrade(conn, transport, shared)?;
-    let greeting = greet(conn, &mut stream, shared)?;
+    let greeting = greet(conn, &mut stream, shared, || {
+        tcp.set_time_limit(None);
+        drop(login);
+    })?;
     // Kept outside, as the event needs it even if the commands panic.
     let uuid = &outcome.greeting.insert(greeting).uuid;
     serve_commands(conn, &mut stream, uuid, shared, &mut outcome.stats)
@@ -160,8 +165,13 @@ fn upgrade(conn: &ConnInfo, transport: Transport, shared: &Shared) -> Result<Str
 }
 
 /// Greeting and token validation, which sends the `auth` event.
-fn greet(conn: &ConnInfo, stream: &mut Stream, shared: &Shared) -> Result<Greeting, EndReason> {
-    match run_greeting(stream, conn, &shared.config, &shared.keys) {
+fn greet(
+    conn: &ConnInfo,
+    stream: &mut Stream,
+    shared: &Shared,
+    token_sent: impl FnOnce(),
+) -> Result<Greeting, EndReason> {
+    match run_greeting(stream, conn, &shared.config, &shared.keys, token_sent) {
         Ok(Some(greeting)) => Ok(greeting),
         Ok(None) => Err("quit"),
         Err(e) if is_client_disconnect(&e) => {

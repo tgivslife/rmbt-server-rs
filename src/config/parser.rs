@@ -89,6 +89,7 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
             "--hsts" => config.hsts = true,
             "-S" => config.secret_key_path.clone_from(value()?),
             "-t" => config.num_workers = parse_workers(value()?)?,
+            "--logins-per-address" => config.logins_per_address = Some(parse_logins(value()?)?),
             "-log" => config.log_level = parse_log_level(value()?)?,
             "-s" => {} // legacy: "start as server" — no-op, always server mode
             "--no-token-check" => config.check_token = false,
@@ -189,6 +190,12 @@ fn parse_workers(s: &str) -> anyhow::Result<usize> {
         .with_context(|| format!("invalid number of worker threads: '{s}' (expected 1 or more)"))
 }
 
+fn parse_logins(s: &str) -> anyhow::Result<usize> {
+    s.parse()
+        .ok()
+        .with_context(|| format!("invalid number of logins: '{s}' (expected 0 or more)"))
+}
+
 fn parse_log_level(s: &str) -> anyhow::Result<LevelFilter> {
     s.parse().ok().with_context(|| {
         format!("invalid log level: '{s}' (expected off, error, warn, info, debug or trace)")
@@ -211,6 +218,7 @@ fn print_help() {
          \t--hsts       Send an HSTS header (Strict-Transport-Security: max-age=31536000) on TLS responses\n\
          \t-S PATH      Secret key file (default: secret.key)\n\
          \t-t N         Worker thread count  (default: 200)\n\
+         \t--logins-per-address N  Workers that one address may hold without a login (default: a quarter of -t, at least 20; 0: no limit)\n\
          \t--no-token-check  Accept all measurement tokens without HMAC verification (testing/debugging only; /ip still checks tokens)\n\
          \t--v2-only    Accept only v2 tokens (SHA256, IP+time bound); reject legacy v1 tokens (measurement only; /ip still needs the v1 part)\n\
          \t-log LEVEL   Log level: info | debug | trace\n\

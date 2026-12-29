@@ -207,6 +207,34 @@ fn a_full_queue_refuses_connections() {
 }
 
 #[test]
+fn an_address_with_too_many_connections_is_logged_once() {
+    let logins: &[&str] = &["--logins-per-address", "2"];
+    // Of the second program all 4 workers are busy, and 24 of the 32 places in its queue.
+    for (extra, busy, waiting, reason) in [
+        (logins, 2, 0, "2 have not logged in yet"),
+        (&[], 4, 24, "24 are waiting for a worker"),
+    ] {
+        let mut p = Program::start(extra);
+        let mut open: Vec<_> = (0..busy).map(|_| connect(p.tcp)).collect();
+        for id in 1..=busy {
+            assert!(p.logged(&format!("[conn {id}] connection from")));
+        }
+        open.extend((0..waiting).map(|_| connect(p.tcp)));
+        for _ in 0..3 {
+            assert_eq!(connect(p.tcp).read(&mut [0; 1]).unwrap_or(0), 0);
+        }
+        // Whatever the log has about them comes before this line.
+        drop(open.remove(0));
+        assert!(p.logged("[conn 1] closing connection"));
+        let refusing = p.log().iter().filter(|line| line.contains("refusing"));
+        let refusing: Vec<_> = refusing.collect();
+        assert_eq!(refusing.len(), 1, "{refusing:?}");
+        let text = format!("[WARN ] refusing connections from 127.0.0.*: {reason}");
+        assert!(refusing[0].ends_with(&text), "{refusing:?}");
+    }
+}
+
+#[test]
 fn connection_ids_count_all_connections() {
     let (_, collector) = Collector::new();
     let p = Program::start(&["--syslog", &collector.addr()]);

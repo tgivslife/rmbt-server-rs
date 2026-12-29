@@ -58,6 +58,16 @@ pub const LOGIN_LIMIT_SECS: u64 = 30;
 /// How long one upload may take.
 pub const UPLOAD_LIMIT_SECS: u64 = 60;
 
+/// One address may hold one of this many workers with connections that have not logged in yet.
+pub const WORKERS_PER_LOGIN: usize = 4;
+
+/// One of this many places in the queue stays free for others, however many one address wants.
+pub const QUEUE_PER_OTHERS: usize = 4;
+
+/// With few workers, one address may still have this many without a login and as many in the queue:
+/// RTR's Java client measures with up to 20 connections.
+pub const MIN_PER_ADDRESS: usize = 20;
+
 /// How many connections may wait for a free worker, for each worker there is.
 pub const QUEUE_PER_WORKER: usize = 8;
 

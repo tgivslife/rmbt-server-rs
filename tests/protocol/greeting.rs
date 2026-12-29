@@ -53,7 +53,7 @@ fn greet(
     let (mut client, mut stream) = session(over_websocket);
     thread::scope(|scope| {
         let served = scope.spawn(move || {
-            run_greeting(&mut stream, &conn, config, &keys)
+            run_greeting(&mut stream, &conn, config, &keys, || ())
                 .map(|g| g.map(|g| (g.uuid, g.token_type, g.label)))
                 .map_err(|e| e.kind())
         });
@@ -154,7 +154,7 @@ fn a_refused_client_need_not_wait_for_the_answer() {
         let (mut client, mut stream) = session(false);
         let tcp = stream.tcp().clone();
         let served = thread::spawn(move || {
-            run_greeting(&mut stream, &conn(None), &Config::default(), &[])
+            run_greeting(&mut stream, &conn(None), &Config::default(), &[], || ())
                 .err()
                 .map(|e| e.kind())
         });

@@ -156,7 +156,7 @@ impl Port {
                         tls: self.tls,
                         sink: shared.sink.clone(),
                     };
-                    workers.serve(conn, stream);
+                    workers.serve(conn, stream, addr.ip());
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 // Such as too many open files. Until enough are closed it fails again

@@ -13,9 +13,11 @@ use crate::config::{Config, SecretKey};
 use crate::events::EventSink;
 use crate::protocol::chunks;
 use crate::tls::build_tls_config;
+use address_limit::AddressLimit;
 use listener::Listeners;
 use workers::Workers;
 
+pub mod address_limit;
 pub mod connection;
 pub mod listener;
 mod workers;
@@ -24,6 +26,7 @@ mod workers;
 struct Shared {
     config: Config,
     keys: Vec<SecretKey>,
+    logins: Arc<AddressLimit>,
     /// `None` without a certificate.
     tls: Option<Arc<rustls::ServerConfig>>,
     /// `None` without a collector for the events.
@@ -54,6 +57,7 @@ impl Server {
 
         chunks::prepare();
         let shared = Arc::new(Shared {
+            logins: AddressLimit::logins(&config),
             config,
             keys,
             tls,

@@ -47,6 +47,9 @@ pub struct Config {
     // ── Worker threads ────────────────────────────────────────────────────────
     /// Number of worker threads in the connection handler pool.
     pub num_workers: usize,
+    /// How many workers one address may hold with connections that have not logged in yet. `None`
+    /// for a part of them, see `WORKERS_PER_LOGIN`; 0 for any number, also in the queue.
+    pub logins_per_address: Option<usize>,
 
     // ── Time limits, without a command-line option ────────────────────────────
     /// See `LOGIN_LIMIT_SECS`.
@@ -86,6 +89,7 @@ impl Default for Config {
             tls13_only: false,
             hsts: false,
             num_workers: 200,
+            logins_per_address: None,
             login_limit: Duration::from_secs(LOGIN_LIMIT_SECS),
             upload_limit: Duration::from_secs(UPLOAD_LIMIT_SECS),
             socket_timeout: Duration::from_secs(SOCKET_TIMEOUT_SECS),

@@ -1,5 +1,6 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+mod address_limit;
 mod connection;
 
 use std::io::{ErrorKind, Read, Write};
@@ -13,6 +14,7 @@ use rmbt_server::config::Config;
 use rmbt_server::config::constants::GREETING;
 use rmbt_server::server::Server;
 use rustls::version::TLS13;
+use socket2::{Domain, Socket, Type};
 
 use crate::support::client::Client;
 use crate::support::net::{Collector, TempFile, TestCert, connect, next_event};
@@ -206,6 +208,116 @@ fn a_silent_client_is_ended() {
     // The download may take longer: on Linux, the limit starts again as long as the system still
     // takes a part of the data.
     assert_eq!(server.ends(1), ["timeout"]);
+}
+
+// ── Limits for one address ──────────────────────────────────────────────────────
+
+/// Ask for the version, from an address of this machine. `None` if the connection is refused.
+fn version(server: SocketAddr, from: [u8; 4]) -> Option<String> {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    socket.bind(&SocketAddr::from((from, 0)).into()).unwrap();
+    socket.connect(&server.into()).unwrap();
+    let mut s = TcpStream::from(socket);
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answer = String::new();
+    let sent = s.write_all(b"GET /version HTTP/1.1\r\n\r\n");
+    match sent.and_then(|()| s.read_to_string(&mut answer)) {
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            panic!("neither answered nor refused")
+        }
+        _ => (!answer.is_empty()).then_some(answer),
+    }
+}
+
+const THIS: [u8; 4] = [127, 0, 0, 1];
+const OTHER: [u8; 4] = [127, 0, 0, 2];
+
+#[test]
+fn one_address_cannot_hold_all_workers() {
+    let server = Running::start(&Config {
+        logins_per_address: Some(3),
+        ..workers(4)
+    });
+    let mut silent = vec![
+        connect(server.tcp),
+        connect(server.tls),
+        connect(server.tcp),
+    ];
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(version(server.tcp, THIS), None);
+    let answer = version(server.tcp, OTHER).expect("the last worker is free");
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+
+    // Each one that ends makes room for another.
+    silent.pop();
+    let until = Instant::now() + Duration::from_secs(5);
+    while version(server.tcp, THIS).is_none() {
+        assert!(Instant::now() < until, "still refused");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// They cannot send their token before a worker takes them, so they must not count like those that
+/// have a worker and stay silent.
+#[test]
+fn many_of_one_address_can_wait_for_a_worker() {
+    let server = Running::start(&Config {
+        logins_per_address: Some(2),
+        ..workers(2)
+    });
+    let measuring = [(); 2].map(|()| log_in(Client::connect(connect(server.tcp), false), 0));
+    thread::scope(|scope| {
+        let waiting = [(); 10].map(|()| scope.spawn(|| version(server.tcp, THIS)));
+        thread::sleep(Duration::from_millis(300));
+        assert!(waiting.iter().all(|w| !w.is_finished()));
+        drop(measuring);
+        for answer in waiting.map(|w| w.join().unwrap()) {
+            assert!(answer.expect("refused").starts_with("HTTP/1.1 200 "));
+        }
+    });
+}
+
+#[test]
+fn one_address_cannot_fill_the_queue() {
+    let server = Running::start(&Config {
+        logins_per_address: Some(2),
+        ..workers(4)
+    });
+    let measuring = [(); 4].map(|()| log_in(Client::connect(connect(server.tcp), false), 0));
+    // The queue has 32 places. Those that are measuring no longer take one.
+    let silent: Vec<_> = (0..24).map(|_| connect(server.tcp)).collect();
+    thread::sleep(Duration::from_millis(300));
+    for s in &silent {
+        s.set_nonblocking(true).unwrap();
+        let nothing_yet = s.peek(&mut [0; 1]).expect_err("refused");
+        assert_eq!(nothing_yet.kind(), ErrorKind::WouldBlock);
+    }
+    assert_eq!(version(server.tcp, THIS), None);
+    thread::scope(|scope| {
+        let other = scope.spawn(|| version(server.tcp, OTHER));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!other.is_finished());
+        // Two of the silent ones get a worker. The rest is closed, so that the other one does not
+        // have to wait until their time is up.
+        drop(measuring);
+        let answer = other.join().unwrap().expect("refused");
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    });
+}
+
+#[test]
+fn a_connection_no_longer_counts_after_its_token() {
+    let server = Running::start(&Config {
+        logins_per_address: Some(1),
+        ..workers(4)
+    });
+    let raw = || Client::connect(connect(server.tcp), false);
+    // The token of this one is not valid yet, so the server lets it wait.
+    let _early = log_in(raw(), 15);
+    while next_event(&server.events).0 != "auth" {}
+    let _idle = log_in(raw(), 0);
+    let answer = version(server.tcp, THIS).expect("nobody is without a login");
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
 }
 
 // ── Stopping ────────────────────────────────────────────────────────────────────

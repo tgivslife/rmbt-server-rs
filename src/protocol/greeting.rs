@@ -40,11 +40,15 @@ pub struct Greeting {
 /// QUIT instead of a token, or an `io::Error` if authentication fails or the connection drops.
 /// An `auth` event describing the token validity is emitted here (both on accept and on
 /// rejection).
+///
+/// `token_sent` is called as soon as there is a token, valid or not: the client has done its part
+/// then, but may have to wait until its token becomes valid.
 pub fn run_greeting(
     stream: &mut Stream,
     conn: &ConnInfo,
     config: &Config,
     keys: &[SecretKey],
+    token_sent: impl FnOnce(),
 ) -> io::Result<Option<Greeting>> {
     let conn_id = conn.id;
 
@@ -79,8 +83,7 @@ pub fn run_greeting(
         ));
     };
 
-    // The client has done its part, and may have to wait below.
-    stream.tcp().set_time_limit(None);
+    token_sent();
 
     let uuid = uuid_of(token_value).to_string();
     // The `#v2#` marker selects v2 validation; otherwise the token is v1.

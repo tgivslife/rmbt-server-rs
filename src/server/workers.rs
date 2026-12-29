@@ -4,12 +4,13 @@
 
 use anyhow::Context;
 use log::{debug, info, warn};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::address_limit::{AddressLimit, Counted};
 use super::{Shared, connection};
 use crate::config::constants::{MAX_QUEUE, QUEUE_PER_WORKER, STOP_GRACE_SECS};
 use crate::events::ConnInfo;
@@ -19,12 +20,16 @@ use crate::stream::{Tcp, TcpHandle};
 struct Job {
     conn: ConnInfo,
     stream: TcpStream,
+    ip: IpAddr,
+    waiting: Counted,
 }
 
 pub struct Workers {
     all: Vec<Worker>,
     /// The queue that all of them take their next connection from.
     jobs: SyncSender<Job>,
+    /// Who is in it.
+    waiting: Arc<AddressLimit>,
 }
 
 /// A worker thread as seen from outside.
@@ -94,13 +99,24 @@ impl Workers {
                 .with_context(|| format!("cannot start worker thread {}", id + 1))?;
             all.push(Worker { current, thread });
         }
-        Ok(Self { all, jobs })
+        let waiting = AddressLimit::waiting(&shared.config, queue_length);
+        Ok(Self { all, jobs, waiting })
     }
 
-    /// Let the next free worker serve the connection. It is closed if too many are waiting.
-    pub fn serve(&self, conn: ConnInfo, stream: TcpStream) {
+    /// Let the next free worker serve the connection. It is closed if too many are waiting, in
+    /// all or from its address.
+    pub fn serve(&self, conn: ConnInfo, stream: TcpStream, ip: IpAddr) {
+        let Some(waiting) = self.waiting.count(ip, &conn.client) else {
+            return;
+        };
+        let job = Job {
+            conn,
+            stream,
+            ip,
+            waiting,
+        };
         if let Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) =
-            self.jobs.try_send(Job { conn, stream })
+            self.jobs.try_send(job)
         {
             warn!(
                 "[conn {}] all workers busy — dropping connection from {}",
@@ -155,14 +171,24 @@ fn work(id: usize, queue: &Mutex<Receiver<Job>>, shared: &Shared, current: &Curr
         // One free worker waits for a connection, the others for this lock. A statement of
         // its own, so that the lock is released before the connection is served.
         let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok(Job { conn, stream }) = job else {
+        let Ok(Job {
+            conn,
+            stream,
+            ip,
+            waiting,
+        }) = job
+        else {
             break; // the server stops
+        };
+        drop(waiting);
+        let Some(login) = shared.logins.count(ip, &conn.client) else {
+            continue; // which closes it
         };
         let tcp = Tcp::from(stream);
         if !current.set(&tcp) {
             break;
         }
-        connection::serve(&conn, tcp, shared);
+        connection::serve(&conn, tcp, shared, login);
     }
 
     debug!("worker {id} stopped");

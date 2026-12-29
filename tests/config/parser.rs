@@ -59,6 +59,7 @@ fn without_options_only_the_default_tls_addresses_are_set() {
     assert_eq!(c.tcp_addrs, addrs(&[]));
     assert_eq!(c.tls_addrs, addrs(&["[::]:443", "0.0.0.0:443"]));
     assert_eq!(c.config.num_workers, 200);
+    assert_eq!(c.config.logins_per_address, None);
     assert_eq!(c.config.secret_key_path, "secret.key");
     assert_eq!(c.config.log_level, LevelFilter::Off);
     assert!(c.config.check_token);
@@ -88,6 +89,8 @@ fn every_option_reaches_the_config() {
         "my.key",
         "-t",
         "16",
+        "--logins-per-address",
+        "7",
         "--no-token-check",
         "--v2-only",
         "-log",
@@ -101,6 +104,7 @@ fn every_option_reaches_the_config() {
     assert_eq!(c.config.key_path.as_deref(), Some("key.pem"));
     assert_eq!(c.config.secret_key_path, "my.key");
     assert_eq!(c.config.num_workers, 16);
+    assert_eq!(c.config.logins_per_address, Some(7));
     assert_eq!(c.config.log_level, LevelFilter::Debug);
     assert_eq!(
         c.config.syslog_target,
@@ -145,6 +149,8 @@ fn invalid_values_are_errors() {
         ["-t", "many"],
         ["-t", "-1"],
         ["-t", "0"],
+        ["--logins-per-address", "few"],
+        ["--logins-per-address", "-1"],
         ["-log", "loud"],
         ["--syslog", "host"],
     ] {
@@ -155,7 +161,17 @@ fn invalid_values_are_errors() {
 
 #[test]
 fn an_option_without_its_value_is_an_error() {
-    for flag in ["-l", "-L", "-c", "-k", "-S", "-t", "-log", "--syslog"] {
+    for flag in [
+        "-l",
+        "-L",
+        "-c",
+        "-k",
+        "-S",
+        "-t",
+        "--logins-per-address",
+        "-log",
+        "--syslog",
+    ] {
         assert_eq!(error(&[flag]), format!("{flag} needs a value after it"));
     }
 }
