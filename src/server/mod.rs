@@ -73,9 +73,9 @@ impl Server {
 
     /// Serve clients (blocking). Once the shutdown signal is set, it takes no new connections,
     /// lets the workers finish and returns.
-    pub fn run(self) -> io::Result<()> {
+    pub fn run(mut self) -> io::Result<()> {
         self.listeners
-            .accept(&self.shutdown, &self.workers, &self.shared)?;
+            .accept(&self.shutdown, &mut self.workers, &self.shared)?;
         self.workers.stop();
         Ok(())
     }

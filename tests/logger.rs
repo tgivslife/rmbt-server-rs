@@ -1,4 +1,6 @@
-use rmbt_server::logger::{OneLine, cut_long_words};
+use std::time::{Duration, Instant};
+
+use rmbt_server::logger::{OneLine, Sparing, cut_long_words};
 
 #[test]
 fn a_message_stays_on_one_line() {
@@ -39,4 +41,25 @@ fn long_words_are_cut() {
     ] {
         assert_eq!(cut_long_words(harmless), harmless);
     }
+}
+
+#[test]
+fn a_frequent_message_is_logged_once_and_then_counted() {
+    let start = Instant::now();
+    let after = |pauses: f64| start + Sparing::PAUSE.mul_f64(pauses);
+    let mut log = Sparing::default();
+    assert_eq!(log.more(start), None);
+    assert!(log.happened(start));
+    for _ in 0..3 {
+        assert!(!log.happened(after(0.5)));
+    }
+    assert_eq!(log.more(after(0.9)), None);
+    assert_eq!(log.more(after(1.0)), Some(3));
+    // The next pause starts there.
+    assert!(!log.happened(after(1.1)));
+    assert_eq!(log.more(after(1.9)), None);
+    assert_eq!(log.more(after(2.0)), Some(1));
+    // Nothing more has happened, so the next one is the first again.
+    assert_eq!(log.more(after(3.0)), None);
+    assert!(log.happened(after(3.0) + Duration::from_millis(1)));
 }

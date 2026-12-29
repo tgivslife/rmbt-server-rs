@@ -3,6 +3,8 @@
 use log::LevelFilter;
 use std::fmt::{self, Display, Formatter, Write as _};
 use std::io::Write as _;
+use std::mem;
+use std::time::{Duration, Instant};
 
 /// Initialise the global logger with the given level filter.
 ///
@@ -23,6 +25,40 @@ pub fn init(level: LevelFilter) -> anyhow::Result<()> {
         })
         .try_init()
         .map_err(|e| anyhow::anyhow!("logger init failed: {e}"))
+}
+
+/// Keeps a message that clients can cause as often as they like from flooding the log. The first
+/// one is logged, those that follow are counted, and their number is logged after each pause.
+#[derive(Default)]
+pub struct Sparing {
+    /// When something was logged last. `None` if nothing has happened since the last pause.
+    logged: Option<Instant>,
+    /// How often it has happened since then.
+    more: usize,
+}
+
+impl Sparing {
+    pub const PAUSE: Duration = Duration::from_secs(5);
+
+    /// It has happened. True if this one is to be logged.
+    pub fn happened(&mut self, now: Instant) -> bool {
+        if self.logged.is_some() {
+            self.more += 1;
+            return false;
+        }
+        self.logged = Some(now);
+        true
+    }
+
+    /// To be called regularly. The number to be logged, if a pause is over and there is one.
+    pub fn more(&mut self, now: Instant) -> Option<usize> {
+        if now.duration_since(self.logged?) < Self::PAUSE {
+            return None;
+        }
+        let more = mem::take(&mut self.more);
+        self.logged = (more > 0).then_some(now);
+        (more > 0).then_some(more)
+    }
 }
 
 /// The longest word of a client that is logged in full. Every signature is longer: it has at least

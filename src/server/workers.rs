@@ -14,6 +14,7 @@ use super::address_limit::{AddressLimit, Counted};
 use super::{Shared, connection};
 use crate::config::constants::{MAX_QUEUE, QUEUE_PER_WORKER, STOP_GRACE_SECS};
 use crate::events::ConnInfo;
+use crate::logger::Sparing;
 use crate::stream::{Tcp, TcpHandle};
 
 /// A connection on its way to a worker.
@@ -30,6 +31,8 @@ pub struct Workers {
     jobs: SyncSender<Job>,
     /// Who is in it.
     waiting: Arc<AddressLimit>,
+    /// Connections that were closed as it was full.
+    dropped: Sparing,
 }
 
 /// A worker thread as seen from outside.
@@ -100,12 +103,17 @@ impl Workers {
             all.push(Worker { current, thread });
         }
         let waiting = AddressLimit::waiting(&shared.config, queue_length);
-        Ok(Self { all, jobs, waiting })
+        Ok(Self {
+            all,
+            jobs,
+            waiting,
+            dropped: Sparing::default(),
+        })
     }
 
     /// Let the next free worker serve the connection. It is closed if too many are waiting, in
     /// all or from its address.
-    pub fn serve(&self, conn: ConnInfo, stream: TcpStream, ip: IpAddr) {
+    pub fn serve(&mut self, conn: ConnInfo, stream: TcpStream, ip: IpAddr) {
         let Some(waiting) = self.waiting.count(ip, &conn.client) else {
             return;
         };
@@ -117,11 +125,19 @@ impl Workers {
         };
         if let Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) =
             self.jobs.try_send(job)
+            && self.dropped.happened(Instant::now())
         {
             warn!(
                 "[conn {}] all workers busy — dropping connection from {}",
                 job.conn.id, job.conn.client
             );
+        }
+    }
+
+    /// Log how many connections were closed since the last time, if there is anything to say.
+    pub fn log_dropped(&mut self) {
+        if let Some(more) = self.dropped.more(Instant::now()) {
+            warn!("all workers busy — dropped {more} more connection(s)");
         }
     }
 

@@ -69,7 +69,7 @@ impl Listeners {
     pub(super) fn accept(
         self,
         shutdown: &AtomicBool,
-        workers: &Workers,
+        workers: &mut Workers,
         shared: &Shared,
     ) -> io::Result<()> {
         let mut poll = Poll::new()?;
@@ -112,6 +112,7 @@ impl Listeners {
             if last_check.elapsed() >= CHECK_INTERVAL {
                 last_check = Instant::now();
                 workers.end_overdue();
+                workers.log_dropped();
             }
 
             for (i, port) in ports.iter_mut().enumerate() {
@@ -129,7 +130,7 @@ impl Listeners {
 impl Port {
     /// Accept all connections that are waiting. `last_id` is the number of the last one, on
     /// whatever port.
-    fn accept_waiting(&mut self, last_id: &mut usize, workers: &Workers, shared: &Shared) {
+    fn accept_waiting(&mut self, last_id: &mut usize, workers: &mut Workers, shared: &Shared) {
         let failed_before = mem::take(&mut self.failed);
         loop {
             match self.listener.accept() {

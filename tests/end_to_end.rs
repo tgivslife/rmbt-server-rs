@@ -191,9 +191,16 @@ fn a_full_queue_refuses_connections() {
     assert_eq!(first.line(), GREETING);
 
     let mut waiting: Vec<_> = (0..8).map(|_| connect(p.tcp)).collect();
-    // Nothing is sent back, not even an error: the connection is closed.
-    assert_eq!(connect(p.tcp).read(&mut [0; 1]).unwrap_or(0), 0);
+    for _ in 0..4 {
+        // Nothing is sent back, not even an error: the connection is closed.
+        assert_eq!(connect(p.tcp).read(&mut [0; 1]).unwrap_or(0), 0);
+    }
+    // Only the first one has a line of its own.
     assert!(p.logged("[conn 10] all workers busy — dropping connection from 127.0.0.*"));
+    let more = "[WARN ] all workers busy — dropped 3 more connection(s)";
+    assert!(p.logged(more) || p.logged(more)); // up to 10 s
+    let lines = p.log().iter().filter(|line| line.contains("busy"));
+    assert_eq!(lines.count(), 2);
 
     // The others get their turn, in the order they came.
     drop(first);
