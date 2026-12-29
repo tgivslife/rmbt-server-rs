@@ -20,14 +20,17 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # Without one, the steps run directly on the machine.
+    container: ${{ matrix.container }}
     timeout-minutes: 30
     strategy:
       matrix:
         include:
-          # The program needs a glibc at least as new as the one here, so not ubuntu-latest. To build
-          # glibc in would avoid that, but then its license (LGPL) asks for its source as well.
+          # The program needs a glibc at least as new as the one here, so not that of ubuntu-latest. To
+          # build glibc in would avoid that, but then its license (LGPL) asks for its source as well.
           - name: linux-x64
-            os: ubuntu-22.04
+            os: ubuntu-latest
+            container: ubuntu:22.04
             target: x86_64-unknown-linux-gnu
           - name: windows-x64
             os: windows-latest
@@ -37,6 +40,15 @@ jobs:
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
+      # The machines of GitHub have all of this, the container has none of it.
+      - name: Prepare the container
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup toolchain install stable --no-self-update
