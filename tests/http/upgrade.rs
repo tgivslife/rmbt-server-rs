@@ -113,6 +113,7 @@ fn hsts_is_part_of_every_answer_when_enabled() {
     for request in [
         "GET / HTTP/1.1\r\nUpgrade: RMBT\r\n\r\n",
         "GET / HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: a\r\n\r\n",
+        "GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n",
         "GET / HTTP/1.1\r\n\r\n",
         "HEAD / HTTP/1.1\r\n\r\n",
         "GET /version HTTP/1.1\r\n\r\n",
@@ -158,9 +159,11 @@ fn other_methods_get_405() {
 fn a_websocket_request_needs_a_key() {
     let (response, served) = serve("GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n", false, &[]);
     assert_eq!(
-        (response.as_str(), served.unwrap_err().kind()),
-        ("", ErrorKind::InvalidData)
+        response,
+        "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Type: text/plain\r\n\
+         Content-Length: 28\r\n\r\nSec-WebSocket-Key is missing"
     );
+    assert_eq!(served.unwrap_err().kind(), ErrorKind::InvalidData);
 }
 
 #[test]

@@ -57,6 +57,23 @@ fn what_follows_the_head_is_not_read() {
     assert_eq!(data, b"TOKEN x\n");
 }
 
+/// As when somebody types a request by hand. Both ways can be mixed.
+#[test]
+fn lines_may_end_with_a_line_feed_alone() {
+    for head in [
+        "GET /version HTTP/1.1\nHost: x\n\n",
+        "GET /version HTTP/1.1\r\nHost: x\n\r\n",
+        "GET /version HTTP/1.1\nHost: x\r\n\n",
+    ] {
+        let data = format!("{head}TOKEN x\n");
+        let mut data = data.as_bytes();
+        let request = Request::read(&mut data).ok().unwrap();
+        assert!(request.is_for("/version"), "{head:?}");
+        assert_eq!(request.header("Host"), Some("x"), "{head:?}");
+        assert_eq!(data, b"TOKEN x\n", "{head:?}");
+    }
+}
+
 #[test]
 fn a_head_must_be_complete_and_not_too_long() {
     let error = |head: &str| Request::read(&mut head.as_bytes()).err().map(|e| e.kind());

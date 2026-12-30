@@ -166,6 +166,10 @@ fn every_tls_connection_ends_with_a_goodbye() {
         (GET_VERSION.to_string(), "}"),
         ("GET / HTTP/1.1\r\n\r\n".to_string(), GREETING.trim_end()),
         ("POST / HTTP/1.1\r\n\r\n".to_string(), "\r\n\r\n"),
+        (
+            "GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n".to_string(),
+            "is missing",
+        ),
         (format!("{UPGRADE}QUIT\n"), "BYE\n"),
         (format!("{UPGRADE}TOKEN garbage\n"), "ERR\n"),
         (format!("{UPGRADE}TOKEN {}\nQUIT\n", token()), "BYE\n"),

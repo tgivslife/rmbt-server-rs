@@ -110,9 +110,16 @@ fn websocket_handshake(
     request: &Request,
     add_hsts: bool,
 ) -> io::Result<Stream> {
-    let key = request
-        .header("Sec-WebSocket-Key")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing Sec-WebSocket-Key"))?;
+    let Some(key) = request.header("Sec-WebSocket-Key") else {
+        let _ = Response::new("400 Bad Request")
+            .body("text/plain", "Sec-WebSocket-Key is missing".to_string())
+            .send(&mut transport, add_hsts);
+        transport.close();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing Sec-WebSocket-Key",
+        ));
+    };
 
     // Compute Sec-WebSocket-Accept = base64(SHA1(key + WS_GUID)).
     let mut hasher = Sha1::new();

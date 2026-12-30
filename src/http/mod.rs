@@ -25,7 +25,7 @@ impl Request {
     pub fn read(client: &mut impl Read) -> io::Result<Self> {
         let mut head = Vec::with_capacity(1024);
         let mut byte = [0];
-        while !head.ends_with(b"\r\n\r\n") {
+        while !head.ends_with(b"\n\r\n") && !head.ends_with(b"\n\n") {
             if head.len() > MAX_HEAD {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
