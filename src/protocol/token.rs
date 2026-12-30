@@ -1,7 +1,7 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use log::{debug, error, info};
+use log::{debug, info};
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -52,6 +52,9 @@ pub enum TokenResult {
 /// part is rejected.
 ///
 /// Multiple keys are tried in order to support key rotation.
+///
+/// The log has the reason of a refusal at info level: it is not an error of the server, as any
+/// client can cause it.
 pub fn validate_token(
     raw_token: &str,
     keys: &[SecretKey],
@@ -62,7 +65,7 @@ pub fn validate_token(
     match extract_v2(raw_token) {
         Some(v2_b64) => validate_v2(v2_b64, keys, conn_id, source_ip),
         None if v2_only => {
-            error!(
+            info!(
                 "[conn {conn_id}] token rejected: no v2 part (#v2# marker) and server is in v2-only mode"
             );
             TokenResult::V2Required
@@ -133,7 +136,7 @@ fn match_v1<'t, 'k>(
     if let Some(key) = key {
         Ok((uuid, start_time, key))
     } else {
-        error!("[conn {conn_id}] token rejected: HMAC mismatch for uuid={uuid}");
+        info!("[conn {conn_id}] token rejected: HMAC mismatch for uuid={uuid}");
         Err(TokenResult::InvalidHmac)
     }
 }
@@ -169,7 +172,7 @@ fn validate_v2(
 
     // v2 binds the source IP, so we must know where the connection came from.
     let Some(ip) = source_ip else {
-        error!("[conn {conn_id}] v2 token rejected: source IP unavailable");
+        info!("[conn {conn_id}] v2 token rejected: source IP unavailable");
         return TokenResult::InvalidIp;
     };
     let ip16 = mapped_ipv6(ip);
@@ -190,10 +193,10 @@ fn validate_v2(
     let Some(label) = matched_label else {
         if ip_mismatch {
             // Without the address: that is logged for the connection, in full only if wanted.
-            error!("[conn {conn_id}] v2 token rejected: source IP does not match token");
+            info!("[conn {conn_id}] v2 token rejected: source IP does not match token");
             return TokenResult::InvalidIp;
         }
-        error!("[conn {conn_id}] v2 token rejected: HMAC mismatch");
+        info!("[conn {conn_id}] v2 token rejected: HMAC mismatch");
         return TokenResult::InvalidHmac;
     };
 
@@ -327,13 +330,13 @@ fn window_check(start_time: i64, conn_id: usize) -> Result<i64, TokenResult> {
         let reason = format!(
             "token not valid yet: client is {seconds_early}s early (max {MAX_ACCEPT_EARLY})"
         );
-        error!("[conn {conn_id}] token rejected: {reason}");
+        info!("[conn {conn_id}] token rejected: {reason}");
         return Err(TokenResult::TooEarly { reason });
     }
     if seconds_late > MAX_ACCEPT_LATE {
         let reason =
             format!("token expired: client is {seconds_late}s late (max {MAX_ACCEPT_LATE})");
-        error!("[conn {conn_id}] token rejected: {reason}");
+        info!("[conn {conn_id}] token rejected: {reason}");
         return Err(TokenResult::TooLate { reason });
     }
     Ok(seconds_early)

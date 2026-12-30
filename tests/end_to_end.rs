@@ -676,6 +676,50 @@ fn the_log_has_no_signatures() {
     }
 }
 
+/// Any client can send one, just as it can break off the TLS handshake.
+#[test]
+fn a_refused_token_is_no_error_of_the_server() {
+    let now = now_secs();
+    let v1 = |key, start| make_v1(key, UUID, start);
+    let v2 = |key, start, ip: &str| make_test_token(key, UUID, start, ip.parse().unwrap());
+    let local = "127.0.0.1";
+    let any = [
+        (v1("wrong", now), "token rejected: HMAC mismatch for uuid="),
+        (v2("wrong", now, local), "v2 token rejected: HMAC mismatch"),
+        (
+            v2("new-secret", now, "192.0.2.1"),
+            "v2 token rejected: source IP does not match token",
+        ),
+        (
+            v1("new-secret", now + 600),
+            "token rejected: token not valid yet: ",
+        ),
+        (
+            v2("new-secret", now - 600, local),
+            "token rejected: token expired: ",
+        ),
+    ];
+    let only_v2 = [(
+        v1("new-secret", now),
+        "token rejected: no v2 part (#v2# marker) and server is in v2-only mode",
+    )];
+    for (extra, tokens) in [(&[][..], &any[..]), (&["--v2-only"][..], &only_v2[..])] {
+        let mut p = Program::start(extra);
+        for (id, (token, logged)) in (1..).zip(tokens) {
+            let answer = request(p.tcp, &format!("{UPGRADE}TOKEN {token}\n"));
+            assert!(answer.ends_with("ERR\n"), "{answer}");
+            assert!(
+                p.logged(&format!("[INFO ] [conn {id}] {logged}")),
+                "{:#?}",
+                p.log()
+            );
+            assert!(p.logged(&format!("[conn {id}] closing connection")));
+        }
+        let log = p.log();
+        assert!(!log.iter().any(|line| line.contains("[ERROR]")), "{log:#?}");
+    }
+}
+
 /// A client could fill the disk otherwise.
 #[test]
 fn only_the_first_unknown_command_of_a_connection_is_an_error() {
