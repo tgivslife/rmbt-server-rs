@@ -6,6 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use log::LevelFilter;
 use rmbt_server::config::constants::{GREETING, MAX_WRITE_SIZE};
 use rmbt_server::http::version;
 use rustls::version::{TLS12, TLS13};
@@ -806,6 +807,17 @@ fn clients_cannot_forge_the_log() {
 }
 
 // ── Startup and shutdown ────────────────────────────────────────────────────────
+
+#[test]
+fn the_help_has_all_log_levels() {
+    let help = String::from_utf8(run(&["--help"]).stdout).unwrap();
+    let line = help.lines().find(|line| line.contains("-log LEVEL"));
+    let levels = line.unwrap().split_once("Log level: ").unwrap().1;
+    let all: Vec<_> = LevelFilter::iter()
+        .map(|level| level.as_str().to_lowercase())
+        .collect();
+    assert_eq!(levels, format!("{} (default: off)", all.join(" | ")));
+}
 
 #[test]
 fn a_server_that_cannot_start_says_why() {
