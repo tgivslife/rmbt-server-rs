@@ -2,11 +2,13 @@ mod tcp;
 mod transport;
 
 use std::io::{self, ErrorKind, IoSlice, Read, Write};
+use std::time::Duration;
 use std::{iter, thread};
 
 use rmbt_server::config::constants::{MAX_HEAD_SIZE, MAX_LINE_LENGTH};
 use rmbt_server::stream::Stream;
-use tungstenite::Message;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::{Error, Message};
 
 use crate::support::net::{raw, websocket};
 
@@ -199,4 +201,40 @@ fn a_lost_websocket_connection_is_reported_as_such() {
         ),
         "{error:?}"
     );
+}
+
+// ── Goodbye ─────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_websocket_ends_with_a_closing_message() {
+    let (mut client, mut s) = websocket();
+    let closing = thread::spawn(move || s.close(true));
+    let Message::Close(Some(goodbye)) = client.read().unwrap() else {
+        panic!("not a closing message");
+    };
+    assert_eq!(goodbye.code, CloseCode::Normal);
+    // The client's answer goes out with the next call. The server waits for it.
+    thread::sleep(Duration::from_millis(200));
+    assert!(!closing.is_finished());
+    assert!(matches!(client.read(), Err(Error::ConnectionClosed)));
+    closing.join().unwrap();
+}
+
+#[test]
+fn a_websocket_can_end_without_waiting() {
+    let (mut client, mut s) = websocket();
+    s.close(false);
+    drop(s);
+    assert!(matches!(client.read(), Ok(Message::Close(Some(_)))));
+}
+
+#[test]
+fn the_clients_closing_message_gets_an_answer() {
+    let (mut client, mut s) = websocket();
+    client.close(None).unwrap();
+    s.read_line().unwrap_err();
+    s.close(true);
+    drop(s);
+    let error = iter::repeat_with(|| client.read()).find_map(Result::err);
+    assert!(matches!(error, Some(Error::ConnectionClosed)), "{error:?}");
 }

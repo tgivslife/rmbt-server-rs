@@ -58,6 +58,10 @@ pub const LOGIN_LIMIT_SECS: u64 = 30;
 /// How long one upload may take.
 pub const UPLOAD_LIMIT_SECS: u64 = 60;
 
+/// How long the server waits at the end for the closing message of a WebSocket client. A worker
+/// is busy for that time.
+pub const GOODBYE_LIMIT_SECS: u64 = 1;
+
 /// One address may hold one of this many workers with connections that have not logged in yet.
 pub const WORKERS_PER_LOGIN: usize = 4;
 

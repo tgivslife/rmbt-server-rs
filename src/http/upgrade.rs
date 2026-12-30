@@ -58,6 +58,7 @@ pub fn detect_and_upgrade(
     if request.method() != "GET" {
         debug!("unexpected HTTP method; request: {}", request.text());
         let _ = Response::new("405 Method Not Allowed").send(&mut transport, add_hsts);
+        transport.close();
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "expected HTTP GET",
@@ -89,6 +90,7 @@ pub fn detect_and_upgrade(
                 .connection_header("Upgrade", "RMBT, websocket")
                 .body("text/plain", format!("RMBT measurement server - {version}"))
                 .send(&mut transport, add_hsts);
+            transport.close();
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "no recognized Upgrade header (need 'websocket' or 'rmbt')",

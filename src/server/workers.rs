@@ -155,6 +155,8 @@ impl Workers {
         let all_ended = |time| {
             let until = Instant::now() + time;
             while self.all.iter().any(|w| !w.thread.is_finished()) {
+                // The time limits still count, but nobody else looks at them any more.
+                self.all.iter().for_each(|w| w.current.end_if_overdue());
                 if Instant::now() >= until {
                     return false;
                 }

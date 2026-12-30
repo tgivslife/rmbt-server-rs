@@ -38,14 +38,7 @@ pub(super) fn serve(conn: &ConnInfo, tcp: Tcp, shared: &Shared, login: Counted) 
     let start = Instant::now();
     tcp.set_time_limit(Some(shared.config.login_limit));
     let mut outcome = Outcome::default();
-    let end = catch_panic(conn.id, || {
-        match session(conn, &tcp, shared, login, &mut outcome) {
-            Ok(()) => "quit",
-            Err(end) => end,
-        }
-    });
-    // Whatever the session made of it, this is why it ended.
-    let end = tcp.end_reason().unwrap_or(end);
+    let end = catch_panic(conn.id, || session(conn, &tcp, shared, login, &mut outcome));
     drop(tcp); // closes the connection
 
     let Outcome { greeting, stats } = &outcome;
@@ -72,25 +65,52 @@ pub fn catch_panic(conn_id: usize, session: impl FnOnce() -> &'static str) -> &'
     })
 }
 
-/// The stages of a connection. Each one returns what the next one needs, or the reason why the
-/// connection ends.
+/// A connection from its first byte to the goodbye. Returns the reason why it ended.
 fn session(
     conn: &ConnInfo,
     tcp: &Tcp,
     shared: &Shared,
     login: Counted,
     outcome: &mut Outcome,
-) -> Result<(), EndReason> {
+) -> EndReason {
+    // If the server ended it, that is the reason, whatever the stages made of it.
+    let reason = |end| tcp.end_reason().unwrap_or(end);
+    let mut stream = match open_stream(conn, tcp, shared) {
+        Ok(stream) => stream,
+        Err(end) => return reason(end),
+    };
+    let end = measure(conn, tcp, &mut stream, shared, login, outcome);
+    let end = reason(end.err().unwrap_or("quit"));
+    // Only now, as the time limit of the goodbye is not why the connection ended. There is no
+    // waiting for clients without a valid token, which could hold workers that way.
+    stream.close(outcome.greeting.is_some());
+    end
+}
+
+/// The stages until the client can talk to the server. Each one returns what the next one needs,
+/// or the reason why the connection ends. The same below.
+fn open_stream(conn: &ConnInfo, tcp: &Tcp, shared: &Shared) -> Result<Stream, EndReason> {
     set_timeouts(conn, tcp, shared)?;
     let transport = open_transport(conn, tcp, shared)?;
-    let mut stream = upgrade(conn, transport, shared)?;
-    let greeting = greet(conn, &mut stream, shared, || {
+    upgrade(conn, transport, shared)
+}
+
+/// The stages from the greeting to `QUIT`.
+fn measure(
+    conn: &ConnInfo,
+    tcp: &Tcp,
+    stream: &mut Stream,
+    shared: &Shared,
+    login: Counted,
+    outcome: &mut Outcome,
+) -> Result<(), EndReason> {
+    let greeting = greet(conn, stream, shared, || {
         tcp.set_time_limit(None);
         drop(login);
     })?;
     // Kept outside, as the event needs it even if the commands panic.
     let uuid = &outcome.greeting.insert(greeting).uuid;
-    serve_commands(conn, &mut stream, uuid, shared, &mut outcome.stats)
+    serve_commands(conn, stream, uuid, shared, &mut outcome.stats)
 }
 
 /// Apply socket-level I/O timeout (mirrors C's `SO_RCVTIMEO`/`SO_SNDTIMEO`).

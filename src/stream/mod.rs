@@ -11,11 +11,13 @@ pub use tcp::{Tcp, TcpHandle};
 pub use transport::{Transport, canonical};
 
 use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
+use std::time::Duration;
+use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::FrameHeader;
-use tungstenite::protocol::frame::coding::{Data, OpCode};
-use tungstenite::{Bytes, Error, Message, WebSocket, error::ProtocolError};
+use tungstenite::protocol::frame::coding::{CloseCode, Data, OpCode};
+use tungstenite::{Bytes, Error, Message, Utf8Bytes, WebSocket, error::ProtocolError};
 
-use crate::config::constants::{MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
+use crate::config::constants::{GOODBYE_LIMIT_SECS, MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
 
 // ─── Stream ──────────────────────────────────────────────────────────────────
 
@@ -151,10 +153,7 @@ impl Stream {
 
     /// Write `parts`, which together are whole chunks with their heads, as one piece.
     pub fn write_chunks(&mut self, mut parts: &mut [IoSlice<'_>]) -> io::Result<()> {
-        let transport = match self {
-            Stream::Raw(br) => br.get_mut(),
-            Stream::WebSocket { socket, .. } => socket.get_mut(),
-        };
+        let transport = self.transport_mut();
         // Leaves out empty parts.
         IoSlice::advance_slices(&mut parts, 0);
         while !parts.is_empty() {
@@ -210,6 +209,28 @@ impl Stream {
         }
     }
 
+    /// Say goodbye, so that the client can tell the end from a broken connection: with the closing
+    /// message of the WebSocket, then with that of TLS. Errors do not matter, as the client may be
+    /// gone already.
+    ///
+    /// A WebSocket client answers. With `wait` the connection stays open until then, but not for
+    /// longer than `GOODBYE_LIMIT_SECS`. Otherwise the answer finds a closed connection, and Chrome
+    /// sometimes takes that for an error after all. The message of TLS has to come after the answer:
+    /// Firefox takes it for an error before. So a client that does not answer in time goes without.
+    pub fn close(&mut self, wait: bool) {
+        let limit = Duration::from_secs(GOODBYE_LIMIT_SECS);
+        self.tcp().set_time_limit(Some(limit));
+        if let Stream::WebSocket { socket, .. } = self {
+            // If the client was first, this sends the answer to its message instead.
+            let _ = socket.close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: Utf8Bytes::default(),
+            }));
+            while wait && socket.read().is_ok() {}
+        }
+        self.transport_mut().close();
+    }
+
     pub fn kind_name(&self) -> &'static str {
         match self {
             Stream::Raw(_) => "raw",
@@ -231,6 +252,13 @@ impl Stream {
         match self {
             Stream::Raw(br) => br.get_ref(),
             Stream::WebSocket { socket, .. } => socket.get_ref(),
+        }
+    }
+
+    fn transport_mut(&mut self) -> &mut Transport {
+        match self {
+            Stream::Raw(br) => br.get_mut(),
+            Stream::WebSocket { socket, .. } => socket.get_mut(),
         }
     }
 }

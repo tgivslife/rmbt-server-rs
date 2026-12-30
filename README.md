@@ -181,6 +181,7 @@ It does not apply to `/ip`, which always needs the v1 part.
 | Time until the client has sent its token | 30 s |
 | One upload | 60 s |
 | One download | 30 s or 300,000 chunks |
+| Waiting at the end for the closing message of a WebSocket client that has logged in | 1 s |
 | Client that neither sends nor reads anything | 30 s; on Linux about 60 s during a download |
 | Size of a chunk | 4 KiB to 4 MiB |
 
@@ -319,6 +320,8 @@ and the tokens in
 - The login and each upload have a time limit, so that slow clients cannot hold the workers.
 - One address can only have a [limited number](#limits) of connections without a login.
 - SIGTERM works like Ctrl+C, and open connections can finish.
+- WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end
+  from a broken connection.
 - Downloads with small chunks are faster, as many chunks are sent at once.
 - The log has no tokens and no signatures.
 - Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact.

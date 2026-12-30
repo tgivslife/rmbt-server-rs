@@ -3,11 +3,13 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener};
 use std::process::Command;
+use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use rmbt_server::config::constants::GREETING;
 use rmbt_server::http::version;
 use rustls::version::{TLS12, TLS13};
+use tungstenite::{Error, Message, WebSocket};
 
 use crate::support::client::Client;
 use crate::support::net::{Collector, TempFile, TestCert, connect, next_event};
@@ -153,6 +155,104 @@ fn the_largest_chunk_goes_over_a_websocket() {
 }
 
 const GET_VERSION: &str = "GET /version HTTP/1.1\r\n\r\n";
+
+// ── The end of a connection ─────────────────────────────────────────────────────
+
+/// Without TLS's own closing message the client would get an error at the end.
+#[test]
+fn every_tls_connection_ends_with_a_goodbye() {
+    let p = Program::start(&[]);
+    for (sent, last) in [
+        (GET_VERSION.to_string(), "}"),
+        ("GET / HTTP/1.1\r\n\r\n".to_string(), GREETING.trim_end()),
+        ("POST / HTTP/1.1\r\n\r\n".to_string(), "\r\n\r\n"),
+        (format!("{UPGRADE}QUIT\n"), "BYE\n"),
+        (format!("{UPGRADE}TOKEN garbage\n"), "ERR\n"),
+        (format!("{UPGRADE}TOKEN {}\nQUIT\n", token()), "BYE\n"),
+    ] {
+        for version in [&TLS12, &TLS13] {
+            let mut client = p.cert.client(connect(p.tls), &[version]);
+            client.write_all(sent.as_bytes()).unwrap();
+            let mut answer = String::new();
+            let end = client.read_to_string(&mut answer);
+            assert!(end.is_ok(), "{sent}: {end:?}");
+            assert!(answer.ends_with(last), "{sent}: {answer}");
+        }
+    }
+}
+
+/// Log in, quit, and return the WebSocket after `BYE`.
+fn quit_websocket<S: Read + Write>(stream: S) -> WebSocket<S> {
+    let mut client = Client::connect(stream, true);
+    client.send(&format!("TOKEN {}", token()));
+    while client.line() != ACCEPT {}
+    client.send("QUIT");
+    assert_eq!(client.line(), "BYE\n");
+    match client {
+        Client::WebSocket(socket) => *socket,
+        Client::Raw(_) => unreachable!(),
+    }
+}
+
+#[test]
+fn a_websocket_client_sees_a_regular_end() {
+    fn check<S: Read + Write>(mut socket: WebSocket<S>) {
+        let end = socket.read();
+        assert!(matches!(end, Ok(Message::Close(Some(_)))), "{end:?}");
+        let end = socket.read();
+        assert!(matches!(end, Err(Error::ConnectionClosed)), "{end:?}");
+    }
+    let p = Program::start(&[]);
+    check(quit_websocket(connect(p.tcp)));
+    check(quit_websocket(p.cert.client(connect(p.tls), &[&TLS13])));
+}
+
+/// Firefox reports an error if TLS ends before it has answered the closing message.
+#[test]
+fn tls_ends_after_the_websocket() {
+    let p = Program::start(&[]);
+    let mut socket = quit_websocket(p.cert.client(connect(p.tls), &[&TLS13]));
+    assert!(matches!(socket.read(), Ok(Message::Close(Some(_)))));
+    let tls = socket.get_mut();
+    let limit = tls.sock.read_timeout().unwrap();
+    let short = Some(Duration::from_millis(200));
+    tls.sock.set_read_timeout(short).unwrap();
+    let early = tls.read(&mut [0]);
+    assert!(early.is_err(), "{early:?}");
+    tls.sock.set_read_timeout(limit).unwrap();
+    // This sends the answer.
+    assert!(matches!(socket.read(), Err(Error::ConnectionClosed)));
+}
+
+/// The worker waits a second for the answer, but not for a client without a valid token: it could
+/// hold workers that way.
+#[test]
+fn only_a_client_with_a_token_is_waited_for() {
+    let (_, collector) = Collector::new();
+    let p = Program::start(&["--syslog", &collector.addr()]);
+    let next_close = || {
+        std::iter::repeat_with(|| next_event(&collector))
+            .find_map(|(id, event)| (id == "close").then_some(event))
+            .unwrap()
+    };
+
+    let _silent = quit_websocket(connect(p.tcp));
+    let event = next_close();
+    // Not `timeout`: that is not why it ended.
+    assert_eq!(event["end"], "quit");
+    let time = event["duration_ms"].as_f64().unwrap();
+    assert!((900.0..3000.0).contains(&time), "{event}");
+
+    for (line, end) in [("QUIT", "quit"), ("TOKEN garbage", "auth_failed")] {
+        let mut silent = Client::connect(connect(p.tcp), true);
+        silent.send(line);
+        let event = next_close();
+        assert_eq!(event["end"], end);
+        assert!(event["duration_ms"].as_f64() < Some(900.0), "{event}");
+    }
+}
+
+// ── Workers and addresses ───────────────────────────────────────────────────────
 
 #[test]
 fn a_free_worker_takes_the_next_connection() {
@@ -718,4 +818,18 @@ fn a_second_signal_ends_the_server_at_once() {
         assert_eq!(p.ended().code(), Some(code));
         assert!(!p.logged("server stopped"));
     }
+}
+
+/// The time limits still count then. Otherwise a client that has quit, but does not answer the
+/// closing message, would hold up the stop until the 8 s are over.
+#[cfg(unix)]
+#[test]
+fn a_client_that_has_quit_does_not_hold_up_the_stop() {
+    let mut p = Program::start(&[]);
+    let _silent = quit_websocket(connect(p.tcp));
+    p.signal("TERM");
+    assert!(p.logged("waiting up to 8 s for 1 open connection(s)"));
+    // Waits for up to five seconds.
+    assert_eq!(p.ended().code(), Some(0));
+    assert!(p.logged("server stopped"));
 }
