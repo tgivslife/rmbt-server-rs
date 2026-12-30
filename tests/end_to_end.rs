@@ -373,16 +373,23 @@ fn answers_on(port: u16) -> bool {
     })
 }
 
+/// `[::]` leaves the IPv4 clients to the other address, whether that is all of IPv4 or only one.
 #[cfg(unix)]
 #[test]
 fn both_families_share_a_port() {
-    for order in [["[::]", "0.0.0.0"], ["0.0.0.0", "[::]"]] {
+    for order in [
+        ["[::]", "0.0.0.0"],
+        ["0.0.0.0", "[::]"],
+        ["[::]", "127.0.0.1"],
+        ["127.0.0.1", "[::]"],
+    ] {
         let port = free_addr().port();
         let [first, second] = order.map(|ip| format!("{ip}:{port}"));
-        for option in ["-l", "-L"] {
-            let mut p = Program::start(&[option, &first, option, &second]);
+        for options in [["-l", "-l"], ["-L", "-L"], ["-l", "-L"]] {
+            let mut p = Program::start(&[options[0], &first, options[1], &second]);
             assert!(p.logged("ready for connections (4 listener(s))"));
-            assert!(option == "-L" || answers_on(port), "{order:?}");
+            let only_tcp = options == ["-l", "-l"];
+            assert!(!only_tcp || answers_on(port), "{order:?}");
         }
     }
 }

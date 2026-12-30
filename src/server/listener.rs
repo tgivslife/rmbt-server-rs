@@ -9,7 +9,7 @@ use mio::{Events, Interest, Poll, Token};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::mem;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -39,11 +39,11 @@ struct Port {
 
 impl Listeners {
     pub(super) fn bind(tcp_addrs: &[SocketAddr], tls_addrs: &[SocketAddr]) -> anyhow::Result<Self> {
-        // On Linux `[::]` takes IPv4 clients too. It has to leave them to `0.0.0.0` if that
-        // is given for the same port, or the port is taken for the second of the two.
+        // On Linux `[::]` takes IPv4 clients too. It has to leave them to the IPv4 addresses that
+        // are given for the same port, or the port is taken for the second of the two.
         let has_ipv4 = |port| {
-            let ipv4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
-            tcp_addrs.contains(&ipv4) || tls_addrs.contains(&ipv4)
+            let mut all = tcp_addrs.iter().chain(tls_addrs);
+            all.any(|addr| addr.is_ipv4() && addr.port() == port)
         };
         let bind_all = |kind, addrs: &[SocketAddr]| {
             let mut listeners = Vec::new();

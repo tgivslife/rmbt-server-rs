@@ -129,8 +129,8 @@ certain label. How to use it is at the top of the file. If you write your own:
 | `-v`, `--version` | Show the version. |
 
 An address is a port (`8080`, only IPv4) or an IP address with a port (`127.0.0.1:8080`, `[::1]:8080`).
-`[::]:8080` alone also takes IPv4 on Linux, but not on Windows. `-l` and `-L` can be given several
-times.
+`[::]:8080` alone also takes IPv4 on Linux, but not on Windows. Together with an IPv4 address on the same
+port it only takes IPv6. `-l` and `-L` can be given several times.
 
 ## Key file
 
