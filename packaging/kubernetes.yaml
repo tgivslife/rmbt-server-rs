@@ -51,10 +51,11 @@ spec:
             - -log
             - info
           # No limit for the CPU: it would slow down measurements, and the results would be wrong.
+          # How many clients one CPU can serve: see "Settings for one CPU" in the README.
           resources:
             requests:
               cpu: "1"
-              memory: 512Mi
+              memory: 1Gi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -110,6 +110,30 @@ certain label. How to use it is at the top of the file. If you write your own:
   busy, and Kubernetes would then end running measurements.
 - **CPU:** set no limit, and run nothing else on the machine if possible. Otherwise the results are too
   low.
+- **Memory and number of connections:** see [Settings for one CPU](#settings-for-one-cpu).
+
+## Settings for one CPU
+
+`-t` decides how many clients can measure at the same time. When all connections are in use, the others
+wait for their turn. A higher number shortens the wait, but if too many measure at once, the CPU cannot
+keep up and the results are too low.
+
+| Clients with lines of 1 Gbit/s | `-t` | Clients at the same time, with 5 connections each |
+|---|---|---|
+| None, all have up to 100 Mbit/s | 250 | 50 |
+| Up to 1 in 5 | 200, the default | 40 |
+| More | 100 | 20 |
+
+Give the server 1 GB of memory. If in doubt, take the lower number: a wait does no harm, a wrong result
+does.
+
+With lines of up to 100 Mbit/s and clients that arrive evenly, the default is enough for 7,200
+measurements an hour without any waiting. With 250, 12,600 an hour are possible with waits of a few
+seconds.
+
+This was measured with one core of a fast desktop processor (AMD Ryzen 9 7950X), TLS and simulated lines,
+with RTR's Rust client and a version of it that uploads like RTR's apps. A slower processor needs lower
+numbers.
 
 ## Options
 
@@ -121,7 +145,7 @@ certain label. How to use it is at the top of the file. If you write your own:
 | `--tls13-only` | Refuse TLS 1.2. |
 | `--hsts` | Tell browsers to use only HTTPS for this host, for one year. |
 | `-S PATH` | Key file. Default: `secret.key`. |
-| `-t N` | Number of workers, which is how many connections are served at the same time. Default: 200. |
+| `-t N` | Number of workers, which is how many connections are served at the same time. Default: 200. See [Settings for one CPU](#settings-for-one-cpu). |
 | `--logins-per-address N` | How many workers one address may hold [without a login](#limits). Default: a quarter of them, at least 20. `0` turns the limit off. |
 | `--no-token-check` | Accept any token for a measurement. Only for tests. `/ip` still checks tokens. |
 | `--v2-only` | Accept only [v2 tokens](#tokens) for a measurement. Does not apply to `/ip`. |
