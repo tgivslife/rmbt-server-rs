@@ -361,6 +361,33 @@ fn a_changed_signature_is_rejected() {
     }
 }
 
+/// Nothing may be missing or follow, not even after 16 correct bytes.
+#[test]
+fn a_v2_token_has_16_bytes() {
+    let ip: IpAddr = "62.1.2.3".parse().unwrap();
+    let v1 = make_v1(SEED, UUID, now_secs());
+    let valid = v2_bare(SEED, ip, now_secs() as u32);
+    let bytes = B64.decode(&valid).unwrap();
+    let longer = [&bytes[..], &[0]].concat();
+    for (v2, is_valid) in [
+        (valid.clone(), true),
+        (String::new(), false),
+        (B64.encode(&bytes[..15]), false),
+        (B64.encode(longer), false),
+        (format!("{valid} "), false),
+        (valid.replace("==", ""), false),
+    ] {
+        let token = format!("{v1}_#v2#{v2}");
+        let result = validate_token(&token, &keys(SEED), 0, Some(ip), false);
+        let malformed = matches!(result, Err(Rejected::ParseError));
+        assert_eq!((result.is_ok(), malformed), (is_valid, !is_valid), "{v2:?}");
+        // For /ip it only means that the address is not confirmed.
+        let keys = keys(SEED);
+        let checked = check_ip_token(&token, &keys, 0, ip).ok().unwrap();
+        assert_eq!(checked.matching_ip, is_valid, "{v2:?}");
+    }
+}
+
 #[test]
 fn the_label_is_that_of_the_matching_key() {
     let ip: IpAddr = "62.1.2.3".parse().unwrap();

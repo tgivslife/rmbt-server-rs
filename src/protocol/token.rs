@@ -151,21 +151,7 @@ fn validate_v2(
     conn_id: usize,
     source_ip: Option<IpAddr>,
 ) -> Result<Accepted, Rejected> {
-    let bytes = match B64.decode(raw.as_bytes()) {
-        Ok(b) if b.len() == 16 => b,
-        Ok(b) => {
-            debug!(
-                "[conn {}] v2 token parse error: {} bytes (expected 16)",
-                conn_id,
-                b.len()
-            );
-            return Err(Rejected::ParseError);
-        }
-        Err(_) => {
-            debug!("[conn {conn_id}] v2 token parse error: not valid base64");
-            return Err(Rejected::ParseError);
-        }
-    };
+    let bytes = decode_v2(raw, conn_id).ok_or(Rejected::ParseError)?;
 
     // The log has no signatures, neither the received nor the correct ones: whoever reads it
     // could build a valid token from them.
@@ -219,7 +205,21 @@ fn validate_v2(
     time_window(start_time, conn_id, label)
 }
 
-/// Outcome of checking a decoded 16-byte v2 token against one key.
+/// The 16 bytes of a v2 token. `None` if it is something else.
+fn decode_v2(raw: &str, conn_id: usize) -> Option<[u8; 16]> {
+    let Ok(bytes) = B64.decode(raw) else {
+        debug!("[conn {conn_id}] v2 token parse error: not valid base64");
+        return None;
+    };
+    let length = bytes.len();
+    let bytes = bytes.try_into().ok();
+    if bytes.is_none() {
+        debug!("[conn {conn_id}] v2 token parse error: {length} bytes (expected 16)");
+    }
+    bytes
+}
+
+/// Outcome of checking a decoded v2 token against one key.
 enum V2Match {
     /// The time HMAC does not match: the token was not issued with this key.
     TimeMismatch,
@@ -228,7 +228,7 @@ enum V2Match {
     Ok,
 }
 
-fn match_v2(bytes: &[u8], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V2Match {
+fn match_v2(bytes: &[u8; 16], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V2Match {
     let (time_bytes, packet_hash, ip_hash) = (&bytes[0..4], &bytes[4..12], &bytes[12..16]);
     if !signature::sha256_starts_with(key, &[time_bytes], packet_hash) {
         debug!(
@@ -285,15 +285,14 @@ pub fn check_ip_token<'k>(
     // No sleeping: an early /ip call is answered right away.
     window_check(start_time, conn_id)?;
 
-    let matching_ip = v2.is_some_and(|b64| match B64.decode(b64.as_bytes()) {
-        Ok(bytes) if bytes.len() == 16 => {
+    let matching_ip = v2
+        .and_then(|raw| decode_v2(raw, conn_id))
+        .is_some_and(|bytes| {
             matches!(
                 match_v2(&bytes, key, &mapped_ipv6(source_ip), conn_id),
                 V2Match::Ok
             )
-        }
-        _ => false,
-    });
+        });
     info!(
         "[conn {}] ip check token accepted by key '{}'; matching_ip={}",
         conn_id, key.label, matching_ip
