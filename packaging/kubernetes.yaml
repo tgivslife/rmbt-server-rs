@@ -36,7 +36,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rmbt-server
-          image: stsdockerhub/rmbt-server:v0.1.3
+          image: stsdockerhub/rmbt-server:v0.1.4
           args:
             - -l
             - "[::]:8080"

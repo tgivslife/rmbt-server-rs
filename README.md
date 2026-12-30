@@ -72,7 +72,7 @@ change.
 ## Docker
 
 The image is [stsdockerhub/rmbt-server](https://hub.docker.com/r/stsdockerhub/rmbt-server) on Docker
-Hub. Its tags are the versions, such as `v0.1.3`, and `latest`. To try it:
+Hub. Its tags are the versions, such as `v0.1.4`, and `latest`. To try it:
 
 ```sh
 docker run --rm -p 8080:8080 stsdockerhub/rmbt-server -l 8080 --no-token-check -log info
@@ -82,7 +82,7 @@ For measurements, on Linux and with key file and certificate in `/srv/rmbt-serve
 
 ```sh
 docker run -d --name rmbt-server --network host --stop-timeout 15 --restart unless-stopped \
-  -v /srv/rmbt-server:/etc/rmbt-server:ro stsdockerhub/rmbt-server:v0.1.3 \
+  -v /srv/rmbt-server:/etc/rmbt-server:ro stsdockerhub/rmbt-server:v0.1.4 \
   -L '[::]:8443' -c fullchain.pem -k privkey.pem -S secret.key -log info
 ```
 
