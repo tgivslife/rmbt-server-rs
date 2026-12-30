@@ -48,7 +48,7 @@ socket2 = "0.6"
 rustls        = "0.23"
 
 # WebSocket framing — server-side only.
-tungstenite = "0.30"
+tungstenite = { version = "0.30", default-features = false }
 
 # HMAC-SHA1 (legacy v1 token) and HMAC-SHA256 (v2 token, open-rmbt-udp-ping schema).
 sha1 = "0.11"
@@ -63,7 +63,7 @@ serde_json = "1"
 
 # Logging framework (structured, level-filtered).
 log        = "0.4"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false }
 
 # Timestamps in log output.
 jiff = "1"
@@ -81,3 +81,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [dev-dependencies]
 # A fresh certificate for each TLS test, so that no private key is kept in the repository.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+
+# The handshake of a WebSocket client.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
