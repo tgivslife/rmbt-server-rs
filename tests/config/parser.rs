@@ -264,6 +264,20 @@ fn comments_and_empty_lines_are_skipped() {
     assert_eq!(f.read().unwrap(), [("abcde".to_string(), String::new())]);
 }
 
+/// In an editor they look like a space. The third one comes along when copying from a web page.
+#[test]
+fn a_key_ends_at_a_tab_too() {
+    for (name, content) in [
+        ("tab", "firstkey\told server\n"),
+        ("tab-and-space", "firstkey\t old server\n"),
+        ("no-break-space", "firstkey\u{a0}old server\n"),
+    ] {
+        let keys = KeyFile::new(name, content).read().unwrap();
+        let expected = ("firstkey".to_string(), "old server".to_string());
+        assert_eq!(keys, [expected], "{name}");
+    }
+}
+
 /// Some Windows editors put an invisible character in front of a text.
 #[test]
 fn a_byte_order_mark_is_no_part_of_the_first_line() {
@@ -284,7 +298,11 @@ fn a_byte_order_mark_is_no_part_of_the_first_line() {
 /// The label does not make a key longer. The message must not show the key.
 #[test]
 fn a_key_that_is_too_short_is_an_error() {
-    for (name, line) in [("short", "wxyz"), ("short-label", "wxyz secret passphrase")] {
+    for (name, line) in [
+        ("short", "wxyz"),
+        ("short-label", "wxyz secret passphrase"),
+        ("short-tab", "wxyz\tsecret passphrase"),
+    ] {
         let f = KeyFile::new(name, &format!("# keys\nlongenough\n{line}\n"));
         let error = f.read().unwrap_err().to_string();
         let expected = "' has a key with fewer than 5 characters in line 3";

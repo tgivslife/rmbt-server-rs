@@ -12,7 +12,7 @@ use crate::config::{Config, SecretKey};
 
 /// Load HMAC secret keys from a file.
 ///
-/// File format (one key per line, optional label after a space):
+/// File format (one key per line, optional label after a space or tab):
 /// ```text
 /// mysecretkey1 production
 /// oldsecretkey staging
@@ -37,12 +37,12 @@ pub fn read_secret_keys(path: &str) -> anyhow::Result<Vec<SecretKey>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (key, label) = line.split_once(' ').unwrap_or((line, ""));
+        let (key, label) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         if key.len() < MIN_KEY_LENGTH {
             // Without the key, as this gets into the log.
             anyhow::bail!(
                 "secret key file '{path}' has a key with fewer than {MIN_KEY_LENGTH} characters \
-                 in line {number}; a key ends at the first space, the rest is its label"
+                 in line {number}; a key ends at the first space or tab, the rest is its label"
             );
         }
         keys.push(SecretKey {

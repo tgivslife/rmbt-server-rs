@@ -146,8 +146,8 @@ the-long-random-key-of-the-first-server production
 the-key-of-another-one test
 ```
 
-- A key ends at the first space. The rest of the line is its label, which is shown in log and events,
-  so that you can see which key a token was signed with.
+- A key ends at the first space or tab. The rest of the line is its label, which is shown in log and
+  events, so that you can see which key a token was signed with.
 - Several keys are all valid, so that tokens are accepted all the time while you replace one: add the
   new key and restart the server, switch the control server, then a few minutes later remove the old
   key and restart again. Each restart ends the measurements that need [more than 8 s](#stopping).
