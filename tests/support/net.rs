@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use rmbt_server::config::SecretKey;
-use rmbt_server::events::EventSink;
+use rmbt_server::events::{ConnInfo, EventSink};
 use rmbt_server::http::{Upgrade, detect_and_upgrade};
 use rmbt_server::stream::{Stream, Transport};
 use rustls::crypto::aws_lc_rs;
@@ -44,6 +44,20 @@ fn set_options(s: &TcpStream) {
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
     s.set_nodelay(true).unwrap();
+}
+
+/// The address of the client in `conn_info`. The socket has another one, which must not matter.
+pub const CLIENT_IP: &str = "203.0.113.42";
+
+/// What the listener knows about a connection.
+pub fn conn_info(sink: Option<EventSink>) -> ConnInfo {
+    ConnInfo {
+        id: 1,
+        ip: CLIENT_IP.parse().unwrap(),
+        client: "203.0.113.*".into(),
+        tls: false,
+        sink: sink.map(Arc::new),
+    }
 }
 
 /// A raw stream on the server's side, and the client's socket.
@@ -106,9 +120,12 @@ pub fn serve(request: &str, add_hsts: bool, keys: &[SecretKey]) -> (String, io::
     let (mut client, server) = tcp_pair();
     thread::scope(|scope| {
         let served = scope.spawn(move || {
-            detect_and_upgrade(Transport::plain(server), add_hsts, keys, 1).map(|done| match done {
-                Upgrade::Rmbt(stream) => stream.kind_name().to_string(),
-                Upgrade::IpCheck(summary) | Upgrade::Version(summary) => summary,
+            let conn = conn_info(None);
+            detect_and_upgrade(Transport::plain(server), add_hsts, keys, &conn).map(|done| {
+                match done {
+                    Upgrade::Rmbt(stream) => stream.kind_name().to_string(),
+                    Upgrade::IpCheck(summary) | Upgrade::Version(summary) => summary,
+                }
             })
         });
         client.write_all(request.as_bytes()).unwrap();

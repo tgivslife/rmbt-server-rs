@@ -26,7 +26,7 @@ pub enum Rejected {
     /// HMAC signature did not match any loaded key (v1, or v2 time HMAC).
     InvalidHmac,
     /// v2 only: the time HMAC matched a key, but the connecting source IP does not
-    /// match the token's IP HMAC (or the source IP was unavailable).
+    /// match the token's IP HMAC.
     InvalidIp,
     /// HMAC matched but the token is not valid yet — the client connected more than
     /// `MAX_ACCEPT_EARLY` seconds before the token's start time.
@@ -54,7 +54,7 @@ pub enum Rejected {
 ///
 /// If the `#v2#` marker is present the v2 part is validated (the v1 prefix is ignored);
 /// otherwise the token is validated as v1. `source_ip` is the address the connection
-/// actually came from (required for v2). When `v2_only` is set, a token without a v2
+/// actually came from (checked for v2). When `v2_only` is set, a token without a v2
 /// part is rejected.
 ///
 /// Multiple keys are tried in order to support key rotation.
@@ -65,7 +65,7 @@ pub fn validate_token(
     raw_token: &str,
     keys: &[SecretKey],
     conn_id: usize,
-    source_ip: Option<IpAddr>,
+    source_ip: IpAddr,
     v2_only: bool,
 ) -> Result<Accepted, Rejected> {
     match extract_v2(raw_token) {
@@ -149,7 +149,7 @@ fn validate_v2(
     raw: &str,
     keys: &[SecretKey],
     conn_id: usize,
-    source_ip: Option<IpAddr>,
+    source_ip: IpAddr,
 ) -> Result<Accepted, Rejected> {
     let bytes = decode_v2(raw, conn_id).ok_or(Rejected::ParseError)?;
 
@@ -158,12 +158,7 @@ fn validate_v2(
     let time_u32 = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     debug!("[conn {conn_id}] v2 token: time={time_u32:08x}");
 
-    // v2 binds the source IP, so we must know where the connection came from.
-    let Some(ip) = source_ip else {
-        info!("[conn {conn_id}] v2 token rejected: source IP unavailable");
-        return Err(Rejected::InvalidIp);
-    };
-    let ip16 = mapped_ipv6(ip);
+    let ip16 = mapped_ipv6(source_ip);
 
     // The time HMAC identifies the key (keyed, so no cross-key collisions in practice);
     // the IP HMAC then binds the connecting address.

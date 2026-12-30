@@ -1,16 +1,15 @@
 use std::io::ErrorKind;
 use std::net::Shutdown;
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rmbt_server::config::constants::GREETING;
 use rmbt_server::config::{Config, SecretKey};
-use rmbt_server::events::{ConnInfo, EventSink};
+use rmbt_server::events::EventSink;
 use rmbt_server::protocol::greeting::run_greeting;
 
 use crate::support::client::{Client, session};
-use crate::support::net::Collector;
+use crate::support::net::{CLIENT_IP, Collector, conn_info};
 use crate::support::{make_test_token, make_v1, now_secs};
 
 const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
@@ -21,15 +20,6 @@ type Outcome = Result<Option<(String, &'static str, String)>, ErrorKind>;
 #[expect(clippy::unnecessary_wraps, reason = "compared with an Outcome")]
 fn accepted(uuid: &str, token_type: &'static str, label: &str) -> Outcome {
     Ok(Some((uuid.into(), token_type, label.into())))
-}
-
-fn conn(sink: Option<EventSink>) -> ConnInfo {
-    ConnInfo {
-        id: 1,
-        client: "127.0.0.*".into(),
-        tls: false,
-        sink: sink.map(Arc::new),
-    }
 }
 
 /// Run the greeting against a client that does what `talk` says.
@@ -49,7 +39,7 @@ fn greet(
             label: "new".into(),
         },
     ];
-    let conn = conn(sink);
+    let conn = conn_info(sink);
     let (mut client, mut stream) = session(over_websocket);
     thread::scope(|scope| {
         let served = scope.spawn(move || {
@@ -84,7 +74,7 @@ fn combined(issued_for: &str) -> String {
 #[test]
 fn a_valid_token_is_answered_with_the_chunk_sizes() {
     for over_websocket in [false, true] {
-        for (token, token_type) in [(v1(0), "v1"), (combined("127.0.0.1"), "v2")] {
+        for (token, token_type) in [(v1(0), "v1"), (combined(CLIENT_IP), "v2")] {
             let got = greet(over_websocket, &Config::default(), None, |c| {
                 say(&format!("TOKEN {token}"), "OK\n")(c);
                 assert_eq!(c.line(), "CHUNKSIZE 4096 4096 4194304\n");
@@ -154,9 +144,15 @@ fn a_refused_client_need_not_wait_for_the_answer() {
         let (mut client, mut stream) = session(false);
         let tcp = stream.tcp().clone();
         let served = thread::spawn(move || {
-            run_greeting(&mut stream, &conn(None), &Config::default(), &[], || ())
-                .err()
-                .map(|e| e.kind())
+            run_greeting(
+                &mut stream,
+                &conn_info(None),
+                &Config::default(),
+                &[],
+                || (),
+            )
+            .err()
+            .map(|e| e.kind())
         });
         assert_eq!(client.line(), GREETING);
         assert_eq!(client.line(), "ACCEPT TOKEN QUIT\n");
@@ -261,7 +257,7 @@ fn auth_events_tell_the_result() {
             say(&format!("TOKEN {token}"), answer),
         );
         let expected = format!(
-            r#" auth - {{"event":"auth","conn":1,"client":"127.0.0.*","uuid":"{UUID}","token":"{token_type}","result":{result}}}"#
+            r#" auth - {{"event":"auth","conn":1,"client":"203.0.113.*","uuid":"{UUID}","token":"{token_type}","result":{result}}}"#
         );
         let event = collector.next();
         assert!(
@@ -276,7 +272,7 @@ fn auth_events_tell_the_result() {
 #[test]
 fn without_a_uuid_nothing_is_reported_in_its_place() {
     let config = Config::default();
-    let token = combined("127.0.0.1");
+    let token = combined(CLIENT_IP);
     let (_, signature) = token.split_once("#v2#").unwrap();
     for (token, answer, outcome) in [
         (

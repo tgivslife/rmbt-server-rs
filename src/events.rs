@@ -153,6 +153,8 @@ impl EventSink {
 pub struct ConnInfo {
     /// Counts all connections.
     pub id: usize,
+    /// The client's address in full. Not for the log and the events: they have `client`.
+    pub ip: IpAddr,
     /// The client's address, in full only with `--log-full-ip`.
     pub client: String,
     pub tls: bool,

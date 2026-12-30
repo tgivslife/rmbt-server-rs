@@ -10,6 +10,7 @@ use tungstenite::protocol::{Role, WebSocketConfig};
 use super::{Request, Response, ip, version};
 use crate::config::SecretKey;
 use crate::config::constants::{GREETING, MAX_LINE_LENGTH};
+use crate::events::ConnInfo;
 use crate::stream::{Stream, Transport};
 
 // RFC 6455 §1.3 magic suffix appended to Sec-WebSocket-Key before SHA-1.
@@ -35,17 +36,17 @@ pub enum Upgrade {
 /// `add_hsts` appends a `Strict-Transport-Security` header to the HTTP
 /// responses; the caller sets it only for TLS connections when HSTS is enabled.
 /// `keys` are the loaded secret keys, used to check the token of `/ip`
-/// requests; `conn_id` is used for log correlation.
+/// requests; `conn` has the address for its answer.
 pub fn detect_and_upgrade(
     mut transport: Transport,
     add_hsts: bool,
     keys: &[SecretKey],
-    conn_id: usize,
+    conn: &ConnInfo,
 ) -> io::Result<Upgrade> {
     let request = Request::read(&mut transport)?;
 
     if request.is_for("/ip") {
-        let summary = ip::handle(&mut transport, &request, add_hsts, keys, conn_id)?;
+        let summary = ip::handle(&mut transport, &request, add_hsts, keys, conn)?;
         transport.close();
         return Ok(Upgrade::IpCheck(summary));
     }

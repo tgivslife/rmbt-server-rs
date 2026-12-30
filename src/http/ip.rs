@@ -7,6 +7,7 @@ use std::net::IpAddr;
 
 use super::{Request, Response};
 use crate::config::SecretKey;
+use crate::events::ConnInfo;
 use crate::logger::cut_long_words;
 use crate::protocol::token::{Rejected, check_ip_token};
 use crate::signature::{self, mapped_ipv6};
@@ -37,7 +38,7 @@ pub fn handle(
     request: &Request,
     add_hsts: bool,
     keys: &[SecretKey],
-    conn_id: usize,
+    conn: &ConnInfo,
 ) -> io::Result<String> {
     let method = request.method();
     // The note is a detail for the log line, e.g. "is_ipv4, key 'x', matching_ip=true, signed".
@@ -50,7 +51,7 @@ pub fn handle(
                 .header("Access-Control-Max-Age", "1800");
             (response, None)
         }
-        "POST" => post(client, request, keys, conn_id)?,
+        "POST" => post(client, request, keys, conn)?,
         _ => {
             let response = Response::cross_origin(request, "405 Method Not Allowed");
             (response.header("Allow", "POST, OPTIONS"), None)
@@ -75,7 +76,7 @@ fn post(
     client: &mut Transport,
     request: &Request,
     keys: &[SecretKey],
-    conn_id: usize,
+    conn: &ConnInfo,
 ) -> io::Result<(Response, Option<String>)> {
     // Browsers (e.g. the web client) call /ip cross-origin.
     let respond = |status| Response::cross_origin(request, status);
@@ -105,16 +106,12 @@ fn post(
             "request body truncated",
         ));
     }
-    let public = client
-        .peer_addr()
-        .ok_or_else(|| io::Error::other("peer address unavailable"))?
-        .ip();
     if !request.header("Content-Type").is_some_and(is_json) {
         let message = error_body("Content-Type must be application/json");
         let response = respond("415 Unsupported Media Type").header("Accept", JSON);
         return Ok((response.body(JSON, message), None));
     }
-    match ip_response(&body, public, keys, conn_id) {
+    match ip_response(&body, conn.ip, keys, conn.id) {
         Ok(answer) => Ok((respond("200 OK").body(JSON, answer.json), Some(answer.note))),
         Err((status, message)) => refuse(status, &message),
     }

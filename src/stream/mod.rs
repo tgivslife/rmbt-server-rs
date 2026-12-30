@@ -238,11 +238,6 @@ impl Stream {
         }
     }
 
-    /// Peer address, if available.
-    pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
-        self.transport().peer_addr()
-    }
-
     /// The connection underneath.
     pub fn tcp(&self) -> &Tcp {
         self.transport().tcp()

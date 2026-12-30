@@ -12,7 +12,7 @@ use rmbt_server::stream::Transport;
 use rmbt_server::tls::build_tls_config;
 use rustls::version::TLS13;
 
-use crate::support::net::{TestCert, serve, tcp_pair};
+use crate::support::net::{CLIENT_IP, TestCert, conn_info, serve, tcp_pair};
 use crate::support::{ip_signature, make_test_token, now_secs};
 
 const UUID: &str = "f71d53f4-c67c-4b99-b319-979f714cd408";
@@ -307,7 +307,7 @@ fn post(headers: &str, body: &str) -> (String, std::io::Result<String>) {
 #[test]
 fn post_answers_with_the_address_of_the_connection() {
     let (response, served) = post("Content-Type: application/json\r\n", "{}");
-    let body = r#"{"v":"4","ip":"127.0.0.1","nat_type":"is_ipv4"}"#;
+    let body = r#"{"v":"4","ip":"203.0.113.42","nat_type":"is_ipv4"}"#;
     assert_eq!(
         response,
         format!(
@@ -323,11 +323,11 @@ fn post_answers_with_the_address_of_the_connection() {
 
 #[test]
 fn post_with_a_token_is_signed() {
-    let body = format!(r#"{{"token":"{}"}}"#, token_b("127.0.0.1"));
+    let body = format!(r#"{{"token":"{}"}}"#, token_b(CLIENT_IP));
     let (response, served) = post("content-type: application/json\r\n", &body);
-    let signature = ip_signature("control-b-secret", "127.0.0.1".parse().unwrap(), UUID);
+    let signature = ip_signature("control-b-secret", CLIENT_IP.parse().unwrap(), UUID);
     let expected = format!(
-        r#"{{"v":"4","ip":"127.0.0.1","nat_type":"is_ipv4","matching_ip":true,"signature":"{signature}"}}"#
+        r#"{{"v":"4","ip":"203.0.113.42","nat_type":"is_ipv4","matching_ip":true,"signature":"{signature}"}}"#
     );
     assert!(
         response.ends_with(&format!("\r\n\r\n{expected}")),
@@ -409,8 +409,9 @@ fn unsuitable_requests_get_their_status() {
 #[test]
 fn only_a_part_of_too_long_a_body_is_read() {
     let (mut client, server) = tcp_pair();
-    let served =
-        thread::spawn(move || detect_and_upgrade(Transport::plain(server), false, &[], 1).is_ok());
+    let served = thread::spawn(move || {
+        detect_and_upgrade(Transport::plain(server), false, &[], &conn_info(None)).is_ok()
+    });
     let head = "POST /ip HTTP/1.1\r\nContent-Length: 1048576\r\n\r\n";
     client.write_all(head.as_bytes()).unwrap();
     client.write_all(" ".repeat(64 * 1024).as_bytes()).unwrap();
@@ -459,7 +460,13 @@ fn over_tls_the_answer_ends_cleanly() {
     let config = Arc::new(build_tls_config(cert.cert.path(), cert.key.path(), false).unwrap());
     let (client, server) = tcp_pair();
     let served = thread::spawn(move || {
-        detect_and_upgrade(Transport::tls(server, config).unwrap(), true, &[], 1).is_ok()
+        detect_and_upgrade(
+            Transport::tls(server, config).unwrap(),
+            true,
+            &[],
+            &conn_info(None),
+        )
+        .is_ok()
     });
     let mut client = cert.client(client, &[&TLS13]);
     client.write_all(b"OPTIONS /ip HTTP/1.1\r\n\r\n").unwrap();

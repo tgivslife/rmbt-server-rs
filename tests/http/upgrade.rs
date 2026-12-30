@@ -8,7 +8,7 @@ use rmbt_server::stream::{Stream, Transport};
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
-use crate::support::net::{serve, tcp_pair};
+use crate::support::net::{conn_info, serve, tcp_pair};
 
 const RMBT_101: &str =
     "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: RMBT\r\n\r\n";
@@ -19,7 +19,9 @@ const WEBSOCKET_101: &str = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upg
 /// Upgrade a connection with `request` and check the answer. Returns both ends.
 fn upgrade(request: &str, answer: &str) -> (TcpStream, Stream) {
     let (mut client, server) = tcp_pair();
-    let served = thread::spawn(move || detect_and_upgrade(Transport::plain(server), false, &[], 1));
+    let served = thread::spawn(move || {
+        detect_and_upgrade(Transport::plain(server), false, &[], &conn_info(None))
+    });
     client.write_all(request.as_bytes()).unwrap();
     let mut got = vec![0u8; answer.len()];
     client.read_exact(&mut got).unwrap();
@@ -212,7 +214,7 @@ fn a_client_that_leaves_early_is_a_disconnect() {
 fn an_endless_request_is_refused() {
     let (mut client, server) = tcp_pair();
     let served = thread::spawn(move || {
-        detect_and_upgrade(Transport::plain(server), false, &[], 1)
+        detect_and_upgrade(Transport::plain(server), false, &[], &conn_info(None))
             .err()
             .map(|e| e.kind())
     });

@@ -11,10 +11,9 @@ use rustls::version::TLS13;
 use crate::support::net::{TestCert, tcp_pair};
 
 #[test]
-fn plain_passes_bytes_through_and_knows_its_peer() {
+fn plain_passes_bytes_through() {
     let (mut client, server) = tcp_pair();
     let mut t = Transport::plain(server);
-    assert_eq!(t.peer_addr(), Some(client.local_addr().unwrap()));
 
     client.write_all(b"abc").unwrap();
     let mut buf = [0u8; 3];
@@ -50,10 +49,8 @@ fn end_of_tls_stream(close: bool) -> Result<Vec<u8>, ErrorKind> {
     let cert = TestCert::new();
     let config = Arc::new(build_tls_config(cert.cert.path(), cert.key.path(), false).unwrap());
     let (client, server) = tcp_pair();
-    let addr = client.local_addr().unwrap();
     let sender = thread::spawn(move || {
         let mut t = Transport::tls(server, config).unwrap();
-        assert_eq!(t.peer_addr(), Some(addr));
         t.write_all(b"done").unwrap();
         if close {
             t.close();

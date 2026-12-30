@@ -4,7 +4,7 @@
 
 use anyhow::Context;
 use log::{debug, info, warn};
-use std::net::{IpAddr, TcpStream};
+use std::net::TcpStream;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -21,7 +21,6 @@ use crate::stream::{Tcp, TcpHandle};
 struct Job {
     conn: ConnInfo,
     stream: TcpStream,
-    ip: IpAddr,
     waiting: Counted,
 }
 
@@ -113,14 +112,13 @@ impl Workers {
 
     /// Let the next free worker serve the connection. It is closed if too many are waiting, in
     /// all or from its address.
-    pub fn serve(&mut self, conn: ConnInfo, stream: TcpStream, ip: IpAddr) {
-        let Some(waiting) = self.waiting.count(ip, &conn.client) else {
+    pub fn serve(&mut self, conn: ConnInfo, stream: TcpStream) {
+        let Some(waiting) = self.waiting.count(conn.ip, &conn.client) else {
             return;
         };
         let job = Job {
             conn,
             stream,
-            ip,
             waiting,
         };
         if let Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) =
@@ -192,14 +190,13 @@ fn work(id: usize, queue: &Mutex<Receiver<Job>>, shared: &Shared, current: &Curr
         let Ok(Job {
             conn,
             stream,
-            ip,
             waiting,
         }) = job
         else {
             break; // the server stops
         };
         drop(waiting);
-        let Some(login) = shared.logins.count(ip, &conn.client) else {
+        let Some(login) = shared.logins.count(conn.ip, &conn.client) else {
             continue; // which closes it
         };
         let tcp = Tcp::from(stream);

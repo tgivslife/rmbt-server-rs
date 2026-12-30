@@ -47,10 +47,6 @@ impl Transport {
         }
     }
 
-    pub fn peer_addr(&self) -> Option<SocketAddr> {
-        self.tcp().socket().peer_addr().ok().map(canonical)
-    }
-
     /// Send a TLS `close_notify` (no-op for plain TCP) after the last data, so the client sees
     /// a clean end of stream.
     pub fn close(&mut self) {

@@ -96,8 +96,7 @@ pub fn run_greeting(
     // ── Validate HMAC + time window ───────────────────────────────────────────
     let label = if config.check_token {
         // The v2 token binds the client source address, so pass it through.
-        let source_ip = stream.peer_addr().map(|sa| sa.ip());
-        match validate_token(token_value, keys, conn_id, source_ip, config.v2_only) {
+        match validate_token(token_value, keys, conn_id, conn.ip, config.v2_only) {
             Ok(Accepted { sleep_secs, label }) => {
                 info!("[conn {conn_id}] valid token; uuid={uuid} key='{label}'");
                 conn.report_auth(&uuid, token_type, AuthResult::Accepted { label: &label });

@@ -165,11 +165,12 @@ impl Port {
                     *last_id += 1;
                     let conn = ConnInfo {
                         id: *last_id,
+                        ip: addr.ip(),
                         client,
                         tls: self.tls,
                         sink: shared.sink.clone(),
                     };
-                    workers.serve(conn, stream, addr.ip());
+                    workers.serve(conn, stream);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 // Such as too many open files. Until enough are closed it fails again

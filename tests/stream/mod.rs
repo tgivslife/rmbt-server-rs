@@ -13,17 +13,9 @@ use tungstenite::{Error, Message};
 use crate::support::net::{raw, websocket};
 
 #[test]
-fn a_stream_knows_its_kind_and_peer() {
-    let (client, s) = raw();
-    assert_eq!(
-        (s.kind_name(), s.peer_addr()),
-        ("raw", Some(client.local_addr().unwrap()))
-    );
-    let (client, s) = websocket();
-    assert_eq!(
-        (s.kind_name(), s.peer_addr()),
-        ("websocket", Some(client.get_ref().local_addr().unwrap()))
-    );
+fn a_stream_knows_its_kind() {
+    assert_eq!(raw().1.kind_name(), "raw");
+    assert_eq!(websocket().1.kind_name(), "websocket");
 }
 
 // ── Raw ─────────────────────────────────────────────────────────────────────────

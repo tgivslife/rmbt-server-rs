@@ -156,7 +156,7 @@ fn upgrade(conn: &ConnInfo, transport: Transport, shared: &Shared) -> Result<Str
     // HSTS is only meaningful over TLS, so it is offered only on TLS connections and only
     // when enabled.
     let add_hsts = conn.tls && shared.config.hsts;
-    match detect_and_upgrade(transport, add_hsts, &shared.keys, conn.id) {
+    match detect_and_upgrade(transport, add_hsts, &shared.keys, conn) {
         Ok(Upgrade::Rmbt(stream)) => {
             debug!("[conn {}] upgraded to {}", conn.id, stream.kind_name());
             Ok(stream)

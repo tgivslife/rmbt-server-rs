@@ -48,6 +48,7 @@ fn receive(send: impl FnOnce(Arc<EventSink>)) -> Event {
 fn conn(id: usize, client: &str, tls: bool, sink: Arc<EventSink>) -> ConnInfo {
     ConnInfo {
         id,
+        ip: "203.0.113.42".parse().unwrap(),
         client: client.into(),
         tls,
         sink: Some(sink),
