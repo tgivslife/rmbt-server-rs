@@ -3,7 +3,7 @@
 //! The addresses the server listens on, and the loop that accepts the connections.
 
 use anyhow::Context;
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use mio::net::TcpListener as MioListener;
 use mio::{Events, Interest, Poll, Token};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -48,7 +48,19 @@ impl Listeners {
         let bind_all = |kind, addrs: &[SocketAddr]| {
             let mut listeners = Vec::new();
             for addr in addrs {
-                let ipv6_only = addr.ip() == Ipv6Addr::UNSPECIFIED && has_ipv4(addr.port());
+                let all_ipv6 = addr.ip() == Ipv6Addr::UNSPECIFIED;
+                let ipv6_only = all_ipv6 && has_ipv4(addr.port());
+                if all_ipv6 && !has_ipv6() {
+                    // As in the defaults: it is only for IPv6 clients, and there are none.
+                    if ipv6_only {
+                        warn!("{kind} not listening on {addr}: this machine has no IPv6");
+                        continue;
+                    }
+                    let port = addr.port();
+                    anyhow::bail!(
+                        "{kind} bind on {addr} failed: this machine has no IPv6, use 0.0.0.0:{port}"
+                    );
+                }
                 let listener = bind_listener(*addr, ipv6_only)
                     .with_context(|| format!("{kind} bind on {addr} failed"))?;
                 info!("{kind} listening on {addr}");
@@ -172,6 +184,13 @@ impl Port {
             }
         }
     }
+}
+
+/// Whether this machine has IPv6 at all. Linux has none if it was started with `ipv6.disable=1`.
+/// If IPv4 does not work either, something else is wrong, such as too many open files.
+fn has_ipv6() -> bool {
+    let works = |domain| Socket::new(domain, Type::STREAM, None).is_ok();
+    works(Domain::IPV6) || !works(Domain::IPV4)
 }
 
 /// Bind a TCP listener on the given address, like `TcpListener::bind`. With `ipv6_only`,
