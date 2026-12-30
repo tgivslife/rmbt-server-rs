@@ -420,8 +420,40 @@ fn a_download_counts_if_the_client_leaves() {
         assert!(result.is_err());
         assert_eq!(stats.commands, 2);
         assert!(stats.download_bytes >= 1001 * 4096, "{stats:?}");
-        let time = stats.download_ns;
-        assert!(time > 0 && time < SILENCE.as_nanos(), "{stats:?}");
+        assert!(stats.download_ns > 0);
+    }
+}
+
+/// The system may take one more write long after the client has stopped reading. So the client
+/// stays until the server gives up: only then it is certain that the last write failed, and how
+/// long it waited.
+#[test]
+fn the_time_of_a_download_ends_with_the_last_successful_write() {
+    for over_websocket in [false, true] {
+        let (mut client, mut stream) = session(over_websocket);
+        let socket = stream.tcp().socket();
+        socket.set_write_timeout(Some(SILENCE)).unwrap();
+        let (stats, total) = thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                let mut stats = ConnStats::new();
+                let start = Instant::now();
+                run_commands(&mut stream, 1, "some-uuid", Duration::MAX / 4, &mut stats)
+                    .unwrap_err();
+                (stats, start.elapsed())
+            });
+            command(&mut client, "GETTIME 30");
+            for _ in 0..100 {
+                client.chunk(4096);
+            }
+            served.join().unwrap()
+        });
+        assert!(stats.download_ns > 0);
+        // Half of it, as the limits of the system are not exact.
+        let waited = (SILENCE / 2).as_nanos();
+        assert!(
+            stats.download_ns + waited < total.as_nanos(),
+            "{total:?} {stats:?}"
+        );
     }
 }
 
