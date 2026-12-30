@@ -81,7 +81,8 @@ docker run --rm -p 8080:8080 stsdockerhub/rmbt-server -l 8080 --no-token-check -
 For measurements, on Linux and with key file and certificate in `/srv/rmbt-server`:
 
 ```sh
-docker run -d --name rmbt-server --network host --stop-timeout 15 --restart unless-stopped \
+docker run -d --name rmbt-server --network host --ulimit nofile=65536 \
+  --stop-timeout 15 --restart unless-stopped \
   -v /srv/rmbt-server:/etc/rmbt-server:ro stsdockerhub/rmbt-server:v0.1.4 \
   -L '[::]:8443' -c fullchain.pem -k privkey.pem -S secret.key -log info
 ```
@@ -89,6 +90,8 @@ docker run -d --name rmbt-server --network host --stop-timeout 15 --restart unle
 - **`--network host`:** the server uses the network of the machine directly. Otherwise it may see an
   address of Docker instead of the one of the client. Then it refuses v2 tokens, and all clients share
   the [limit for one address](#limits).
+- **`--ulimit nofile=65536`:** allows enough [open files](#run-it). Since version 29, Docker often allows
+  only 1,024. With more connections than that, new clients may not get through.
 - **Not root:** the server runs as user 10001. This user has to be able to read the files, and cannot
   open ports below 1024 with `--network host`.
 - **Your own image:** `docker build -t rmbt-server .`
