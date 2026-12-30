@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use rmbt_server::config::constants::GREETING;
+use rmbt_server::config::constants::{GREETING, MAX_WRITE_SIZE};
 use rmbt_server::http::version;
 use rustls::version::{TLS12, TLS13};
 use tungstenite::{Error, Message, WebSocket};
@@ -484,7 +484,9 @@ fn a_measurement_is_reported_to_syslog() {
         .find(|(id, _)| id == "close")
         .unwrap();
     assert_eq!(event["end"], "disconnect");
-    assert!(event["dl_bytes"].as_u64() >= Some(1000 * 4096), "{event}");
+    // The last write does not count if the client leaves during it.
+    let counted = event["dl_bytes"].as_u64().unwrap();
+    assert!(counted + MAX_WRITE_SIZE as u64 >= 1000 * 4096, "{event}");
 }
 
 /// systemd and shells do not pass `HOSTNAME` on, containers have it.
