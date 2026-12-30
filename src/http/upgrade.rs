@@ -57,13 +57,9 @@ pub fn detect_and_upgrade(
     }
 
     if request.method() != "GET" {
-        debug!("unexpected HTTP method; request: {}", request.text());
-        let _ = Response::new("405 Method Not Allowed").send(&mut transport, add_hsts);
-        transport.close();
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected HTTP GET",
-        ));
+        let response = Response::new("405 Method Not Allowed");
+        let reason = "expected HTTP GET";
+        return Err(refuse(transport, &request, add_hsts, &response, reason));
     }
 
     // A list, with what the client likes best first. A version may follow a protocol's name.
@@ -82,22 +78,31 @@ pub fn detect_and_upgrade(
             Ok(Upgrade::Rmbt(Stream::raw(transport)))
         }
         None => {
-            debug!("no recognized Upgrade header; request: {}", request.text());
             // Browser or health-check request with no Upgrade header.
             // Send 426 so the client gets a clean HTTP response instead of a
             // dangling TLS connection, then close.
             let version = GREETING.trim();
-            let _ = Response::new("426 Upgrade Required")
+            let response = Response::new("426 Upgrade Required")
                 .connection_header("Upgrade", "RMBT, websocket")
-                .body("text/plain", format!("RMBT measurement server - {version}"))
-                .send(&mut transport, add_hsts);
-            transport.close();
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "no recognized Upgrade header (need 'websocket' or 'rmbt')",
-            ))
+                .body("text/plain", format!("RMBT measurement server - {version}"));
+            let reason = "no recognized Upgrade header (need 'websocket' or 'rmbt')";
+            Err(refuse(transport, &request, add_hsts, &response, reason))
         }
     }
+}
+
+/// Answer a request that cannot be upgraded, and end the connection. Returns `reason` as an error.
+fn refuse(
+    mut transport: Transport,
+    request: &Request,
+    add_hsts: bool,
+    response: &Response,
+    reason: &str,
+) -> io::Error {
+    debug!("{reason}; request: {}", request.text());
+    let _ = response.send(&mut transport, add_hsts);
+    transport.close();
+    io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
 /// Complete the RFC 6455 WebSocket opening handshake.
@@ -112,14 +117,10 @@ fn websocket_handshake(
     add_hsts: bool,
 ) -> io::Result<Stream> {
     let Some(key) = request.header("Sec-WebSocket-Key") else {
-        let _ = Response::new("400 Bad Request")
-            .body("text/plain", "Sec-WebSocket-Key is missing".to_string())
-            .send(&mut transport, add_hsts);
-        transport.close();
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "missing Sec-WebSocket-Key",
-        ));
+        let response = Response::new("400 Bad Request")
+            .body("text/plain", "Sec-WebSocket-Key is missing".to_string());
+        let reason = "missing Sec-WebSocket-Key";
+        return Err(refuse(transport, request, add_hsts, &response, reason));
     };
 
     // Compute Sec-WebSocket-Accept = base64(SHA1(key + WS_GUID)).
