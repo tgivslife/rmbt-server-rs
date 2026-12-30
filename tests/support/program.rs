@@ -67,6 +67,19 @@ impl Program {
         Self::start_as(|| Command::new(PROGRAM), extra)
     }
 
+    /// The same, with this environment variable `HOSTNAME`, or without one.
+    pub fn start_with_hostname(name: Option<&str>, extra: &[&str]) -> Self {
+        let command = || {
+            let mut program = Command::new(PROGRAM);
+            match name {
+                Some(name) => program.env("HOSTNAME", name),
+                None => program.env_remove("HOSTNAME"),
+            };
+            program
+        };
+        Self::start_as(command, extra)
+    }
+
     /// The same, but it can have no more than `limit` files and connections open.
     #[cfg(unix)]
     pub fn start_with_open_files(limit: u32, extra: &[&str]) -> Self {

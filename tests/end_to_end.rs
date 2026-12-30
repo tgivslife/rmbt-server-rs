@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener};
+use std::process::Command;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use rmbt_server::config::constants::GREETING;
@@ -384,6 +385,28 @@ fn a_measurement_is_reported_to_syslog() {
         .unwrap();
     assert_eq!(event["end"], "disconnect");
     assert!(event["dl_bytes"].as_u64() >= Some(1000 * 4096), "{event}");
+}
+
+/// systemd and shells do not pass `HOSTNAME` on, containers have it.
+#[test]
+fn events_have_the_name_of_the_machine() {
+    let machine = if cfg!(windows) {
+        std::env::var("COMPUTERNAME").unwrap()
+    } else {
+        let output = Command::new("uname").arg("-n").output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    assert_ne!(machine, "");
+    for (variable, name) in [
+        (None, machine.as_str()),
+        (Some(""), machine.as_str()),
+        (Some("own-name"), "own-name"),
+    ] {
+        let (_, collector) = Collector::new();
+        let _p = Program::start_with_hostname(variable, &["--syslog", &collector.addr()]);
+        let event = collector.next();
+        assert_eq!(event.split(' ').nth(2), Some(name), "{variable:?}: {event}");
+    }
 }
 
 #[test]

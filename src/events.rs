@@ -266,12 +266,15 @@ impl ConnInfo {
     }
 }
 
-/// Best-effort hostname from the environment; `-` (RFC 5424 NILVALUE) when unknown.
+/// The name of this machine; `-` (RFC 5424 NILVALUE) when unknown. `HOSTNAME` comes first, as it
+/// can be set on purpose. Containers have it, but systemd and shells do not pass it on.
 fn hostname() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .filter(|h| !h.is_empty())
+    let not_empty = |name: String| Some(name.trim().to_string()).filter(|name| !name.is_empty());
+    let variable = |key| std::env::var(key).ok().and_then(not_empty);
+    let from_linux = || std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    variable("HOSTNAME")
+        .or_else(|| variable("COMPUTERNAME")) // Windows
+        .or_else(|| from_linux().and_then(not_empty))
         .unwrap_or_else(|| "-".to_string())
 }
 

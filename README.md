@@ -249,7 +249,8 @@ RTR describes the signature in
 ## Events
 
 With `--syslog` the server sends an event for each step of a connection, as syslog messages (RFC 5424)
-over UDP with JSON in them. They are not encrypted, and one that gets lost is not sent again.
+over UDP with JSON in them. They are not encrypted, and one that gets lost is not sent again. Each has the
+name of the machine, or what the environment variable `HOSTNAME` says (without spaces).
 
 | Event | When | Fields |
 |---|---|---|
