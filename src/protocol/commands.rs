@@ -28,7 +28,6 @@ pub fn run_commands(
 ) -> io::Result<()> {
     // The current chunk size negotiated with this client.
     let mut chunk_size: usize = CHUNK_SIZE;
-    let max_chunk_size = MAX_CHUNK_SIZE as usize;
     let mut unknown_logged = false;
 
     loop {
@@ -48,22 +47,22 @@ pub fn run_commands(
         match cmd {
             "GETTIME" => {
                 stats.commands += 1;
-                handle_gettime(stream, arg1, arg2, &mut chunk_size, max_chunk_size, stats)?;
+                handle_gettime(stream, arg1, arg2, &mut chunk_size, stats)?;
             }
             "GETCHUNKS" => {
                 stats.commands += 1;
-                handle_getchunks(stream, arg1, arg2, &mut chunk_size, max_chunk_size, stats)?;
+                handle_getchunks(stream, arg1, arg2, &mut chunk_size, stats)?;
             }
             "PUT" => {
                 stats.commands += 1;
                 stream.tcp().set_time_limit(Some(upload_limit));
-                handle_put(stream, arg1, &mut chunk_size, max_chunk_size, true, stats)?;
+                handle_put(stream, arg1, &mut chunk_size, true, stats)?;
                 stream.tcp().set_time_limit(None);
             }
             "PUTNORESULT" => {
                 stats.commands += 1;
                 stream.tcp().set_time_limit(Some(upload_limit));
-                handle_put(stream, arg1, &mut chunk_size, max_chunk_size, false, stats)?;
+                handle_put(stream, arg1, &mut chunk_size, false, stats)?;
                 stream.tcp().set_time_limit(None);
             }
             "PING" => {
@@ -100,17 +99,10 @@ fn handle_gettime(
     arg_secs: &str,
     arg_chunk: &str,
     chunk_size: &mut usize,
-    max_chunk_size: usize,
     stats: &mut ConnStats,
 ) -> io::Result<()> {
-    // Optional chunk-size override
-    if !arg_chunk.is_empty() {
-        if let Some(cs) = parse_chunk_size(arg_chunk, max_chunk_size) {
-            *chunk_size = cs;
-        } else {
-            stream.write_line("ERR\n")?;
-            return Ok(());
-        }
+    if !set_chunk_size(chunk_size, arg_chunk) {
+        return stream.write_line("ERR\n");
     }
 
     let seconds: u32 = match arg_secs.parse() {
@@ -136,16 +128,10 @@ fn handle_getchunks(
     arg_count: &str,
     arg_chunk: &str,
     chunk_size: &mut usize,
-    max_chunk_size: usize,
     stats: &mut ConnStats,
 ) -> io::Result<()> {
-    if !arg_chunk.is_empty() {
-        if let Some(cs) = parse_chunk_size(arg_chunk, max_chunk_size) {
-            *chunk_size = cs;
-        } else {
-            stream.write_line("ERR\n")?;
-            return Ok(());
-        }
+    if !set_chunk_size(chunk_size, arg_chunk) {
+        return stream.write_line("ERR\n");
     }
 
     let count: u32 = match arg_count.parse() {
@@ -228,17 +214,11 @@ fn handle_put(
     stream: &mut Stream,
     arg_chunk: &str,
     chunk_size: &mut usize,
-    max_chunk_size: usize,
     send_intermediate: bool,
     stats: &mut ConnStats,
 ) -> io::Result<()> {
-    if !arg_chunk.is_empty() {
-        if let Some(cs) = parse_chunk_size(arg_chunk, max_chunk_size) {
-            *chunk_size = cs;
-        } else {
-            stream.write_line("ERR\n")?;
-            return Ok(());
-        }
+    if !set_chunk_size(chunk_size, arg_chunk) {
+        return stream.write_line("ERR\n");
     }
 
     stream.write_line("OK\n")?;
@@ -302,12 +282,16 @@ fn handle_ping(stream: &mut Stream, stats: &mut ConnStats) -> io::Result<()> {
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-/// Parse and validate a chunk size argument.
-/// Returns `None` if the value is out of range or not a valid number.
-fn parse_chunk_size(s: &str, max: usize) -> Option<usize> {
-    let n: usize = s.parse().ok()?;
-    if n < MIN_CHUNK_SIZE as usize || n > max {
-        return None;
+/// Take over the chunk size of a command, which may also have none. False if it is not allowed.
+fn set_chunk_size(chunk_size: &mut usize, arg: &str) -> bool {
+    if arg.is_empty() {
+        return true;
     }
-    Some(n)
+    match arg.parse() {
+        Ok(size) if (MIN_CHUNK_SIZE..=MAX_CHUNK_SIZE).contains(&size) => {
+            *chunk_size = size as usize;
+            true
+        }
+        _ => false,
+    }
 }

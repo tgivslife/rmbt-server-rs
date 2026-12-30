@@ -156,7 +156,13 @@ fn gettime_sends_for_that_long_over_websocket() {
 #[test]
 fn a_chunk_size_stays_for_the_next_commands() {
     let (result, _) = run(false, |c| {
-        for (args, size) in [("1", 4096), ("1 8192", 8192), ("1", 8192)] {
+        for (args, size) in [
+            ("1", 4096),
+            ("1 4194304", 4_194_304),
+            ("1 4096", 4096),
+            ("1 8192", 8192),
+            ("1", 8192),
+        ] {
             command(c, &format!("GETCHUNKS {args}"));
             download(c, size);
             c.send("OK");
@@ -169,6 +175,9 @@ fn a_chunk_size_stays_for_the_next_commands() {
 
         // As in the original: also from a command that is refused for its other argument.
         command(c, "GETCHUNKS 0 5000");
+        assert_eq!(c.line(), "ERR\n");
+        // One that is not allowed changes nothing.
+        command(c, "GETCHUNKS 1 100");
         assert_eq!(c.line(), "ERR\n");
         command(c, "GETCHUNKS 1");
         download(c, 5000);
