@@ -53,16 +53,10 @@ pub fn run_commands(
                 stats.commands += 1;
                 handle_getchunks(stream, arg1, arg2, &mut chunk_size, stats)?;
             }
-            "PUT" => {
+            "PUT" | "PUTNORESULT" => {
                 stats.commands += 1;
                 stream.tcp().set_time_limit(Some(upload_limit));
-                handle_put(stream, arg1, &mut chunk_size, true, stats)?;
-                stream.tcp().set_time_limit(None);
-            }
-            "PUTNORESULT" => {
-                stats.commands += 1;
-                stream.tcp().set_time_limit(Some(upload_limit));
-                handle_put(stream, arg1, &mut chunk_size, false, stats)?;
+                handle_put(stream, arg1, &mut chunk_size, cmd == "PUT", stats)?;
                 stream.tcp().set_time_limit(None);
             }
             "PING" => {
