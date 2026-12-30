@@ -66,11 +66,13 @@ fn close_body(stats: &ConnStats) -> String {
 
 #[test]
 fn json_escapes_quotes_and_controls() {
-    let e = receive(|s| s.error("bind", "a\"b\\c\n\x01"));
-    assert_eq!(
-        e.body,
-        r#"{"event":"error","context":"bind","message":"a\"b\\c\n\u0001"}"#
-    );
+    // The label comes from the key file, so it may have such characters.
+    let label = AuthResult::Accepted {
+        label: "a\"b\\c\n\r\t\x01\u{fc}",
+    };
+    let e = receive(|s| conn(1, "c", false, s).report_auth("u", "v2", label));
+    let end = r#""result":"accepted","secret":"a\"b\\c\n\r\t\u0001ü"}"#;
+    assert!(e.body.ends_with(end), "{}", e.body);
 }
 
 #[test]
@@ -177,10 +179,4 @@ fn close_leaves_out_what_was_not_measured() {
         close_body(&s),
         format!(r#"{head},"ping_count":1,"ping_min_ms":0.102,"ping_max_ms":0.102}}"#)
     );
-}
-
-#[test]
-fn an_error_has_severity_error() {
-    let e = receive(|s| s.error("accept", "too many open files"));
-    assert_eq!((e.pri.as_str(), e.msgid.as_str()), ("<131>1", "error"));
 }

@@ -23,6 +23,8 @@
 //! * `close` — the outcome: duration plus server-measured download/upload throughput and
 //!   ping, and how the connection ended.
 
+use serde_json::Value;
+use std::fmt::Display;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -35,7 +37,6 @@ const APP_NAME: &str = "rmbt-server";
 const FACILITY: u32 = 16;
 
 // RFC 5424 severities.
-const SEV_ERR: u8 = 3;
 const SEV_NOTICE: u8 = 5;
 const SEV_INFO: u8 = 6;
 
@@ -132,18 +133,6 @@ impl EventSink {
                 .int("workers", workers as u64)
                 .int("tcp_listeners", tcp_listeners as u64)
                 .int("tls_listeners", tls_listeners as u64),
-        );
-    }
-
-    /// An operational error (rare). `context` is a short location tag.
-    pub fn error(&self, context: &str, message: &str) {
-        self.emit(
-            SEV_ERR,
-            "error",
-            Json::new()
-                .str("event", "error")
-                .str("context", context)
-                .str("message", message),
         );
     }
 
@@ -292,73 +281,38 @@ fn mbps(bytes: u64, ns: u128) -> f64 {
     (bytes as f64 * 8.0) / (ns as f64 / 1_000_000_000.0) / 1_000_000.0
 }
 
-/// Appends `s` to `out` with JSON string escaping.
-fn json_escape(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-}
-
-/// A minimal JSON object builder for the small, server-controlled event payloads.
+/// A JSON object. Unlike that of `serde_json`, it keeps the order of its fields.
 struct Json(String);
 
 impl Json {
     fn new() -> Self {
-        Self(String::from("{"))
+        Self(String::new())
     }
 
-    fn sep(&mut self) {
-        if !self.0.ends_with('{') {
-            self.0.push(',');
-        }
-    }
-
-    fn key(&mut self, k: &str) {
-        self.0.push('"');
-        json_escape(k, &mut self.0);
-        self.0.push_str("\":");
-    }
-
-    fn str(mut self, k: &str, v: &str) -> Self {
-        self.sep();
-        self.key(k);
-        self.0.push('"');
-        json_escape(v, &mut self.0);
-        self.0.push('"');
+    /// `value` is JSON already.
+    fn field(mut self, key: &str, value: impl Display) -> Self {
+        let before = if self.0.is_empty() { '{' } else { ',' };
+        self.0.push_str(&format!("{before}\"{key}\":{value}"));
         self
     }
 
-    fn int(mut self, k: &str, v: u64) -> Self {
-        self.sep();
-        self.key(k);
-        self.0.push_str(&v.to_string());
-        self
+    fn str(self, key: &str, value: &str) -> Self {
+        self.field(key, Value::from(value))
     }
 
-    fn bool(mut self, k: &str, v: bool) -> Self {
-        self.sep();
-        self.key(k);
-        self.0.push_str(if v { "true" } else { "false" });
-        self
+    fn int(self, key: &str, value: u64) -> Self {
+        self.field(key, value)
     }
 
-    fn float(mut self, k: &str, v: f64) -> Self {
-        self.sep();
-        self.key(k);
-        self.0.push_str(&format!("{v:.3}"));
-        self
+    fn bool(self, key: &str, value: bool) -> Self {
+        self.field(key, value)
     }
 
-    fn done(mut self) -> String {
-        self.0.push('}');
-        self.0
+    fn float(self, key: &str, value: f64) -> Self {
+        self.field(key, format!("{value:.3}"))
+    }
+
+    fn done(self) -> String {
+        self.0 + "}"
     }
 }
