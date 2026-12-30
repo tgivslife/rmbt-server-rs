@@ -1,6 +1,6 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use log::{error, info};
+use log::info;
 use std::io;
 use std::time::Duration;
 
@@ -74,7 +74,7 @@ pub fn run_greeting(
         return Ok(None);
     } else {
         let shown = cut_long_words(&line);
-        error!("[conn {conn_id}] expected TOKEN, got: {shown:?}");
+        info!("[conn {conn_id}] expected TOKEN, got: {shown:?}");
         // Refused, even if the client does not wait for the answer. The same below.
         let _ = stream.write_line("ERR\n");
         return Err(io::Error::new(

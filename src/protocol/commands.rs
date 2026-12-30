@@ -1,6 +1,6 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use log::{debug, error, info};
+use log::{debug, info};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -79,7 +79,7 @@ pub fn run_commands(
                 // Only once, as a client could fill the disk otherwise. The debug log has them all.
                 if !unknown_logged {
                     let shown = cut_long_words(other);
-                    error!("[conn {conn_id}] unknown command: {shown:?}");
+                    info!("[conn {conn_id}] unknown command: {shown:?}");
                     unknown_logged = true;
                 }
                 stream.write_line("ERR\n")?;

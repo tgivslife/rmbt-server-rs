@@ -720,20 +720,34 @@ fn a_refused_token_is_no_error_of_the_server() {
     }
 }
 
-/// A client could fill the disk otherwise.
+/// The same for one that sends something else.
 #[test]
-fn only_the_first_unknown_command_of_a_connection_is_an_error() {
+fn a_missing_token_is_no_error_of_the_server() {
+    let mut p = Program::start(&[]);
+    assert!(request(p.tcp, &format!("{UPGRADE}PING\n")).ends_with("ERR\n"));
+    assert!(p.logged("[INFO ] [conn 1] expected TOKEN, got: \"PING\""));
+    assert!(p.logged("[conn 1] closing connection"));
+    let log = p.log();
+    assert!(!log.iter().any(|line| line.contains("[ERROR]")), "{log:#?}");
+}
+
+/// A client could fill the disk otherwise. It is no error of the server either.
+#[test]
+fn only_the_first_unknown_command_of_a_connection_is_logged() {
     let mut p = Program::start(&["--no-token-check"]);
     for id in 1..3 {
         request(p.tcp, &format!("{UPGRADE}TOKEN a\nfirst\n\nthird\nQUIT\n"));
         assert!(p.logged(&format!("[conn {id}] closing connection")));
     }
     let log = p.log();
-    let errors: Vec<_> = log.iter().filter(|line| line.contains("[ERROR]")).collect();
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    for (id, error) in (1..).zip(errors) {
-        let end = format!("[conn {id}] unknown command: \"first\"");
-        assert!(error.ends_with(&end), "{error}");
+    let unknown: Vec<_> = log
+        .iter()
+        .filter(|line| line.contains("unknown command"))
+        .collect();
+    assert_eq!(unknown.len(), 2, "{unknown:?}");
+    for (id, line) in (1..).zip(unknown) {
+        let end = format!("[INFO ] [conn {id}] unknown command: \"first\"");
+        assert!(line.ends_with(&end), "{line}");
     }
     // The debug log has them all.
     assert!(
