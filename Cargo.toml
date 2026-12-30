@@ -33,6 +33,9 @@ path = "src/main.rs"
 name = "main"
 path = "tests/main.rs"
 
+[profile.release]
+strip = true
+
 [dependencies]
 # Ctrl+C and SIGTERM.
 signal-hook = { version = "0.4", default-features = false }
