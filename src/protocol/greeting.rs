@@ -10,7 +10,7 @@ use crate::config::{
 };
 use crate::events::{AuthResult, ConnInfo};
 use crate::logger::{LONGEST_WORD, cut_long_words};
-use crate::protocol::token::{TokenResult, validate_token};
+use crate::protocol::token::{Accepted, Rejected, validate_token};
 use crate::stream::Stream;
 
 /// Outcome of a successful greeting, carried through to the connection's close event.
@@ -98,14 +98,14 @@ pub fn run_greeting(
         // The v2 token binds the client source address, so pass it through.
         let source_ip = stream.peer_addr().map(|sa| sa.ip());
         match validate_token(token_value, keys, conn_id, source_ip, config.v2_only) {
-            TokenResult::Accepted { sleep_secs, label } => {
+            Ok(Accepted { sleep_secs, label }) => {
                 info!("[conn {conn_id}] valid token; uuid={uuid} key='{label}'");
                 conn.report_auth(&uuid, token_type, AuthResult::Accepted { label: &label });
                 // Wait if the client connected slightly before the allowed start time.
                 stream.tcp().wait(Duration::from_secs(sleep_secs))?;
                 label
             }
-            rejected => {
+            Err(rejected) => {
                 let reason = reject_reason(&rejected);
                 conn.report_auth(&uuid, token_type, AuthResult::Rejected { reason });
                 let _ = stream.write_line("ERR\n");
@@ -151,15 +151,14 @@ fn uuid_of(token: &str) -> &str {
     if is_uuid { start } else { "" }
 }
 
-/// Map a rejecting [`TokenResult`] to a short machine-readable reason code for logging.
-fn reject_reason(result: &TokenResult) -> &'static str {
-    match result {
-        TokenResult::InvalidHmac => "invalid_hmac",
-        TokenResult::InvalidIp => "invalid_ip",
-        TokenResult::TooEarly { .. } => "too_early",
-        TokenResult::TooLate { .. } => "too_late",
-        TokenResult::ParseError => "parse_error",
-        TokenResult::V2Required => "v2_required",
-        TokenResult::Accepted { .. } => "accepted",
+/// The short machine-readable reason of a refusal, for the `auth` event.
+fn reject_reason(rejected: &Rejected) -> &'static str {
+    match rejected {
+        Rejected::InvalidHmac => "invalid_hmac",
+        Rejected::InvalidIp => "invalid_ip",
+        Rejected::TooEarly { .. } => "too_early",
+        Rejected::TooLate { .. } => "too_late",
+        Rejected::ParseError => "parse_error",
+        Rejected::V2Required => "v2_required",
     }
 }

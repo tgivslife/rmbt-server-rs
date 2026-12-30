@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use super::{Request, Response};
 use crate::config::SecretKey;
 use crate::logger::cut_long_words;
-use crate::protocol::token::{TokenResult, check_ip_token};
+use crate::protocol::token::{Rejected, check_ip_token};
 use crate::signature::{self, mapped_ipv6};
 use crate::stream::Transport;
 
@@ -234,12 +234,12 @@ pub fn ip_response(
 }
 
 /// Message for a token the `/ip` check refuses.
-fn token_error(rejected: &TokenResult) -> String {
+fn token_error(rejected: &Rejected) -> String {
     match rejected {
-        TokenResult::TooEarly { reason } | TokenResult::TooLate { reason } => {
+        Rejected::TooEarly { reason } | Rejected::TooLate { reason } => {
             format!("invalid token: {reason}")
         }
-        TokenResult::ParseError => "invalid token: malformed".into(),
+        Rejected::ParseError => "invalid token: malformed".into(),
         _ => "invalid token".into(),
     }
 }

@@ -11,12 +11,18 @@ use crate::config::{
 };
 use crate::signature::{self, mapped_ipv6};
 
-/// Result of token validation.
+/// A valid token.
 #[derive(Debug)]
-pub enum TokenResult {
-    /// Token accepted; if `sleep_secs > 0` the caller should sleep that long
-    /// before continuing (client connected slightly early).
-    Accepted { sleep_secs: u64, label: String },
+pub struct Accepted {
+    /// How long the caller should wait before it goes on, as the client connected slightly early.
+    pub sleep_secs: u64,
+    /// Label of the key that the token was issued with.
+    pub label: String,
+}
+
+/// Why a token is refused.
+#[derive(Debug)]
+pub enum Rejected {
     /// HMAC signature did not match any loaded key (v1, or v2 time HMAC).
     InvalidHmac,
     /// v2 only: the time HMAC matched a key, but the connecting source IP does not
@@ -61,14 +67,14 @@ pub fn validate_token(
     conn_id: usize,
     source_ip: Option<IpAddr>,
     v2_only: bool,
-) -> TokenResult {
+) -> Result<Accepted, Rejected> {
     match extract_v2(raw_token) {
         Some(v2_b64) => validate_v2(v2_b64, keys, conn_id, source_ip),
         None if v2_only => {
             info!(
                 "[conn {conn_id}] token rejected: no v2 part (#v2# marker) and server is in v2-only mode"
             );
-            TokenResult::V2Required
+            Err(Rejected::V2Required)
         }
         None => validate_v1(raw_token, keys, conn_id),
     }
@@ -82,17 +88,13 @@ fn extract_v2(raw: &str) -> Option<&str> {
 
 // ── v1: UUID_TIMESTAMP_HMAC-SHA1 ────────────────────────────────────────────────
 
-fn validate_v1(raw_token: &str, keys: &[SecretKey], conn_id: usize) -> TokenResult {
-    match match_v1(raw_token, keys, conn_id) {
-        Ok((_, start_time, key)) => {
-            info!(
-                "[conn {}] v1 token HMAC accepted by key '{}'",
-                conn_id, key.label
-            );
-            time_window(start_time, conn_id, key.label.clone())
-        }
-        Err(rejected) => rejected,
-    }
+fn validate_v1(raw_token: &str, keys: &[SecretKey], conn_id: usize) -> Result<Accepted, Rejected> {
+    let (_, start_time, key) = match_v1(raw_token, keys, conn_id)?;
+    info!(
+        "[conn {}] v1 token HMAC accepted by key '{}'",
+        conn_id, key.label
+    );
+    time_window(start_time, conn_id, key.label.clone())
 }
 
 /// Parse a v1 token `UUID_TIMESTAMP_HMAC` and find the key whose HMAC-SHA1 over
@@ -101,7 +103,7 @@ fn match_v1<'t, 'k>(
     raw_token: &'t str,
     keys: &'k [SecretKey],
     conn_id: usize,
-) -> Result<(&'t str, i64, &'k SecretKey), TokenResult> {
+) -> Result<(&'t str, i64, &'k SecretKey), Rejected> {
     // Token is exactly three underscore-separated fields; the UUID uses hyphens not
     // underscores, so the first split field is the whole UUID.
     let parts: Vec<&str> = raw_token.splitn(3, '_').collect();
@@ -111,18 +113,18 @@ fn match_v1<'t, 'k>(
             conn_id,
             parts.len()
         );
-        return Err(TokenResult::ParseError);
+        return Err(Rejected::ParseError);
     }
     let (uuid, ts_str, hmac_b64) = (parts[0], parts[1], parts[2]);
 
     if uuid.len() != 36 || ts_str.is_empty() || ts_str.len() > 12 {
         debug!("[conn {conn_id}] token parse error: malformed uuid or timestamp");
-        return Err(TokenResult::ParseError);
+        return Err(Rejected::ParseError);
     }
 
     let Ok(start_time) = ts_str.parse::<i64>() else {
         debug!("[conn {conn_id}] token parse error: invalid timestamp");
-        return Err(TokenResult::ParseError);
+        return Err(Rejected::ParseError);
     };
 
     // The signed message is exactly "UUID_TIMESTAMP".
@@ -137,7 +139,7 @@ fn match_v1<'t, 'k>(
         Ok((uuid, start_time, key))
     } else {
         info!("[conn {conn_id}] token rejected: HMAC mismatch for uuid={uuid}");
-        Err(TokenResult::InvalidHmac)
+        Err(Rejected::InvalidHmac)
     }
 }
 
@@ -148,7 +150,7 @@ fn validate_v2(
     keys: &[SecretKey],
     conn_id: usize,
     source_ip: Option<IpAddr>,
-) -> TokenResult {
+) -> Result<Accepted, Rejected> {
     let bytes = match B64.decode(raw.as_bytes()) {
         Ok(b) if b.len() == 16 => b,
         Ok(b) => {
@@ -157,11 +159,11 @@ fn validate_v2(
                 conn_id,
                 b.len()
             );
-            return TokenResult::ParseError;
+            return Err(Rejected::ParseError);
         }
         Err(_) => {
             debug!("[conn {conn_id}] v2 token parse error: not valid base64");
-            return TokenResult::ParseError;
+            return Err(Rejected::ParseError);
         }
     };
 
@@ -173,7 +175,7 @@ fn validate_v2(
     // v2 binds the source IP, so we must know where the connection came from.
     let Some(ip) = source_ip else {
         info!("[conn {conn_id}] v2 token rejected: source IP unavailable");
-        return TokenResult::InvalidIp;
+        return Err(Rejected::InvalidIp);
     };
     let ip16 = mapped_ipv6(ip);
 
@@ -194,10 +196,10 @@ fn validate_v2(
         if ip_mismatch {
             // Without the address: that is logged for the connection, in full only if wanted.
             info!("[conn {conn_id}] v2 token rejected: source IP does not match token");
-            return TokenResult::InvalidIp;
+            return Err(Rejected::InvalidIp);
         }
         info!("[conn {conn_id}] v2 token rejected: HMAC mismatch");
-        return TokenResult::InvalidHmac;
+        return Err(Rejected::InvalidHmac);
     };
 
     info!("[conn {conn_id}] v2 token HMAC+IP accepted by key '{label}'");
@@ -274,7 +276,7 @@ pub fn check_ip_token<'k>(
     keys: &'k [SecretKey],
     conn_id: usize,
     source_ip: IpAddr,
-) -> Result<IpToken<'k>, TokenResult> {
+) -> Result<IpToken<'k>, Rejected> {
     let (v1, v2) = match raw_token.split_once("_#v2#") {
         Some((v1, v2)) => (v1, Some(v2)),
         None => (raw_token, None),
@@ -306,22 +308,19 @@ pub fn check_ip_token<'k>(
 // ── Shared helpers ──────────────────────────────────────────────────────────────
 
 /// Apply the early/late accept window (identical for v1 and v2).
-fn time_window(start_time: i64, conn_id: usize, label: String) -> TokenResult {
-    let seconds_early = match window_check(start_time, conn_id) {
-        Ok(s) => s,
-        Err(rejected) => return rejected,
-    };
+fn time_window(start_time: i64, conn_id: usize, label: String) -> Result<Accepted, Rejected> {
+    let seconds_early = window_check(start_time, conn_id)?;
     // Negative when the client is late: then there is nothing to wait for.
     let sleep_secs = u64::try_from(seconds_early).unwrap_or(0);
     if sleep_secs > 0 {
         debug!("[conn {conn_id}] client is {sleep_secs}s early; will sleep");
     }
-    TokenResult::Accepted { sleep_secs, label }
+    Ok(Accepted { sleep_secs, label })
 }
 
 /// Check the early/late accept window.  Returns how many seconds early the
 /// client is (zero or negative when on time or late).
-fn window_check(start_time: i64, conn_id: usize) -> Result<i64, TokenResult> {
+fn window_check(start_time: i64, conn_id: usize) -> Result<i64, Rejected> {
     let now = now_secs();
     let seconds_early = start_time - now; // positive → client is early
     let seconds_late = now - start_time; // positive → client is late
@@ -331,13 +330,13 @@ fn window_check(start_time: i64, conn_id: usize) -> Result<i64, TokenResult> {
             "token not valid yet: client is {seconds_early}s early (max {MAX_ACCEPT_EARLY})"
         );
         info!("[conn {conn_id}] token rejected: {reason}");
-        return Err(TokenResult::TooEarly { reason });
+        return Err(Rejected::TooEarly { reason });
     }
     if seconds_late > MAX_ACCEPT_LATE {
         let reason =
             format!("token expired: client is {seconds_late}s late (max {MAX_ACCEPT_LATE})");
         info!("[conn {conn_id}] token rejected: {reason}");
-        return Err(TokenResult::TooLate { reason });
+        return Err(Rejected::TooLate { reason });
     }
     Ok(seconds_early)
 }

@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use rmbt_server::config::SecretKey;
 use rmbt_server::config::constants::{MAX_ACCEPT_EARLY, MAX_ACCEPT_LATE};
-use rmbt_server::protocol::token::{TokenResult, check_ip_token, validate_token};
+use rmbt_server::protocol::token::{Accepted, Rejected, check_ip_token, validate_token};
 
 use crate::support::{make_test_token, make_v1, now_secs, v2_bare};
 
@@ -79,7 +79,7 @@ fn ip_token_rejects_invalid_v1() {
     let unknown = make_test_token("unknown-secret", UUID, now_secs(), ip);
     assert!(matches!(
         check_ip_token(&unknown, &two_keys(), 1, ip),
-        Err(TokenResult::InvalidHmac)
+        Err(Rejected::InvalidHmac)
     ));
     let late = make_test_token(
         "control-a-secret",
@@ -89,7 +89,7 @@ fn ip_token_rejects_invalid_v1() {
     );
     assert!(matches!(
         check_ip_token(&late, &two_keys(), 1, ip),
-        Err(TokenResult::TooLate { .. })
+        Err(Rejected::TooLate { .. })
     ));
     let early = make_test_token(
         "control-a-secret",
@@ -99,11 +99,11 @@ fn ip_token_rejects_invalid_v1() {
     );
     assert!(matches!(
         check_ip_token(&early, &two_keys(), 1, ip),
-        Err(TokenResult::TooEarly { .. })
+        Err(Rejected::TooEarly { .. })
     ));
     assert!(matches!(
         check_ip_token("garbage", &two_keys(), 1, ip),
-        Err(TokenResult::ParseError)
+        Err(Rejected::ParseError)
     ));
     // A valid v2 part cannot stand in for a broken v1 part.
     let tok = make_test_token("control-a-secret", UUID, now_secs(), ip);
@@ -111,7 +111,7 @@ fn ip_token_rejects_invalid_v1() {
     let forged = format!("{UUID}_{}_bogus_#v2#{v2}", now_secs());
     assert!(matches!(
         check_ip_token(&forged, &two_keys(), 1, ip),
-        Err(TokenResult::InvalidHmac)
+        Err(Rejected::InvalidHmac)
     ));
 }
 
@@ -141,20 +141,14 @@ const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
 fn v2_correct_ipv4_accepted() {
     let ip = IpAddr::V4(Ipv4Addr::new(62, 1, 2, 3));
     let tok = make_v2(SEED, ip, now_secs() as u32);
-    assert!(matches!(
-        validate_token(&tok, &keys(SEED), 0, Some(ip), false),
-        TokenResult::Accepted { .. }
-    ));
+    assert!(validate_token(&tok, &keys(SEED), 0, Some(ip), false).is_ok());
 }
 
 #[test]
 fn v2_correct_ipv6_accepted() {
     let ip = "2001:db8::1".parse::<IpAddr>().unwrap();
     let tok = make_v2(SEED, ip, now_secs() as u32);
-    assert!(matches!(
-        validate_token(&tok, &keys(SEED), 0, Some(ip), false),
-        TokenResult::Accepted { .. }
-    ));
+    assert!(validate_token(&tok, &keys(SEED), 0, Some(ip), false).is_ok());
 }
 
 #[test]
@@ -165,7 +159,7 @@ fn v2_wrong_ipv4_rejected() {
     // time HMAC matches the key, but the connecting IP does not → InvalidIp (not InvalidHmac)
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, Some(connecting), false),
-        TokenResult::InvalidIp
+        Err(Rejected::InvalidIp)
     ));
 }
 
@@ -176,7 +170,7 @@ fn v2_wrong_ipv6_rejected() {
     let tok = make_v2(SEED, issued_for, now_secs() as u32);
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, Some(connecting), false),
-        TokenResult::InvalidIp
+        Err(Rejected::InvalidIp)
     ));
 }
 
@@ -188,7 +182,7 @@ fn v2_ipv4_token_from_ipv6_rejected() {
     let tok = make_v2(SEED, issued_for, now_secs() as u32);
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, Some(connecting), false),
-        TokenResult::InvalidIp
+        Err(Rejected::InvalidIp)
     ));
 }
 
@@ -198,7 +192,7 @@ fn v2_wrong_key_rejected() {
     let tok = make_v2(SEED, ip, now_secs() as u32);
     assert!(matches!(
         validate_token(&tok, &keys("othersecret"), 0, Some(ip), false),
-        TokenResult::InvalidHmac
+        Err(Rejected::InvalidHmac)
     ));
 }
 
@@ -208,7 +202,7 @@ fn v2_too_late_rejected() {
     let tok = make_v2(SEED, ip, (now_secs() - 1000) as u32);
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, Some(ip), false),
-        TokenResult::TooLate { .. }
+        Err(Rejected::TooLate { .. })
     ));
 }
 
@@ -218,7 +212,7 @@ fn v2_too_early_rejected() {
     let tok = make_v2(SEED, ip, (now_secs() + 1000) as u32);
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, Some(ip), false),
-        TokenResult::TooEarly { .. }
+        Err(Rejected::TooEarly { .. })
     ));
 }
 
@@ -228,17 +222,14 @@ fn v2_missing_source_ip_rejected() {
     let tok = make_v2(SEED, ip, now_secs() as u32);
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, None, false),
-        TokenResult::InvalidIp
+        Err(Rejected::InvalidIp)
     ));
 }
 
 #[test]
 fn v1_still_accepted_by_default() {
     let tok = make_v1(SEED, UUID, now_secs());
-    assert!(matches!(
-        validate_token(&tok, &keys(SEED), 0, None, false),
-        TokenResult::Accepted { .. }
-    ));
+    assert!(validate_token(&tok, &keys(SEED), 0, None, false).is_ok());
 }
 
 #[test]
@@ -246,7 +237,7 @@ fn v1_rejected_in_v2_only_mode() {
     let tok = make_v1(SEED, UUID, now_secs());
     assert!(matches!(
         validate_token(&tok, &keys(SEED), 0, None, true),
-        TokenResult::V2Required
+        Err(Rejected::V2Required)
     ));
 }
 
@@ -254,10 +245,7 @@ fn v1_rejected_in_v2_only_mode() {
 fn v2_accepted_in_v2_only_mode() {
     let ip = IpAddr::V4(Ipv4Addr::new(62, 1, 2, 3));
     let tok = make_v2(SEED, ip, now_secs() as u32);
-    assert!(matches!(
-        validate_token(&tok, &keys(SEED), 0, Some(ip), true),
-        TokenResult::Accepted { .. }
-    ));
+    assert!(validate_token(&tok, &keys(SEED), 0, Some(ip), true).is_ok());
 }
 
 #[test]
@@ -267,10 +255,7 @@ fn ipv4_mapped_ipv6_matches_v4() {
     let mapped = "::ffff:62.1.2.3".parse::<IpAddr>().unwrap();
     for (issued_for, connecting) in [(v4, mapped), (mapped, v4)] {
         let tok = make_v2(SEED, issued_for, now_secs() as u32);
-        assert!(matches!(
-            validate_token(&tok, &keys(SEED), 0, Some(connecting), false),
-            TokenResult::Accepted { .. }
-        ));
+        assert!(validate_token(&tok, &keys(SEED), 0, Some(connecting), false).is_ok());
     }
 }
 
@@ -296,7 +281,7 @@ fn v2_golden_token_crypto_valid_but_old() {
     let ip = IpAddr::V4(Ipv4Addr::new(62, 1, 2, 3));
     assert!(matches!(
         validate_token(&wrap_v2(V2_GOLDEN), &keys(SEED), 0, Some(ip), false),
-        TokenResult::TooLate { .. }
+        Err(Rejected::TooLate { .. })
     ));
 }
 
@@ -308,17 +293,14 @@ fn combined_token_ignores_v1_prefix_and_uses_v2() {
         "garbage_not_a_real_v1_token_#v2#{}",
         v2_bare(SEED, ip, now_secs() as u32)
     );
-    assert!(matches!(
-        validate_token(&tok, &keys(SEED), 0, Some(ip), false),
-        TokenResult::Accepted { .. }
-    ));
+    assert!(validate_token(&tok, &keys(SEED), 0, Some(ip), false).is_ok());
 }
 
 #[test]
 fn v1_golden_token_crypto_valid_but_old() {
     assert!(matches!(
         validate_token(V1_GOLDEN, &keys(SEED), 0, None, false),
-        TokenResult::TooLate { .. }
+        Err(Rejected::TooLate { .. })
     ));
 }
 
@@ -328,7 +310,7 @@ fn v1_golden_token_crypto_valid_but_old() {
 #[test]
 fn v1_signature_has_only_one_spelling() {
     let result = |token: &str| validate_token(token, &keys(SEED), 0, None, false);
-    assert!(matches!(result(V1_GOLDEN), TokenResult::TooLate { .. }));
+    assert!(matches!(result(V1_GOLDEN), Err(Rejected::TooLate { .. })));
 
     let (signed, signature) = V1_GOLDEN.rsplit_once('_').unwrap();
     let start = signature.strip_suffix("A=").unwrap();
@@ -346,7 +328,7 @@ fn v1_signature_has_only_one_spelling() {
     ] {
         let token = format!("{signed}_{other}");
         assert!(
-            matches!(result(&token), TokenResult::InvalidHmac),
+            matches!(result(&token), Err(Rejected::InvalidHmac)),
             "{token:?}"
         );
     }
@@ -363,7 +345,7 @@ fn a_changed_signature_is_rejected() {
         let mut bytes = B64.decode(signature).unwrap();
         bytes[i] ^= 1;
         let token = format!("{signed}_{}", B64.encode(bytes));
-        assert!(matches!(result(&token), TokenResult::InvalidHmac), "{i}");
+        assert!(matches!(result(&token), Err(Rejected::InvalidHmac)), "{i}");
     }
     for i in 0..16 {
         let mut bytes = B64.decode(V2_GOLDEN).unwrap();
@@ -371,9 +353,9 @@ fn a_changed_signature_is_rejected() {
         let result = result(&wrap_v2(&B64.encode(bytes)));
         // Time and its signature, then that of the address.
         let expected = if i < 12 {
-            matches!(result, TokenResult::InvalidHmac)
+            matches!(result, Err(Rejected::InvalidHmac))
         } else {
-            matches!(result, TokenResult::InvalidIp)
+            matches!(result, Err(Rejected::InvalidIp))
         };
         assert!(expected, "{i}: {result:?}");
     }
@@ -386,7 +368,7 @@ fn the_label_is_that_of_the_matching_key() {
     let v2 = make_v2("control-b-secret", ip, now_secs() as u32);
     for tok in [v1, v2] {
         match validate_token(&tok, &two_keys(), 0, Some(ip), false) {
-            TokenResult::Accepted { label, .. } => assert_eq!(label, "control-b"),
+            Ok(Accepted { label, .. }) => assert_eq!(label, "control-b"),
             other => panic!("{tok}: {other:?}"),
         }
     }
@@ -398,7 +380,7 @@ fn an_early_client_is_told_how_long_to_wait() {
     for (start_in, expected) in [(10, 9..=10), (0, 0..=0), (-30, 0..=0)] {
         let tok = make_v1(SEED, UUID, now_secs() + start_in);
         match validate_token(&tok, &keys(SEED), 0, None, false) {
-            TokenResult::Accepted { sleep_secs, .. } => {
+            Ok(Accepted { sleep_secs, .. }) => {
                 assert!(expected.contains(&sleep_secs), "{start_in}: {sleep_secs}");
             }
             other => panic!("{start_in}: {other:?}"),
