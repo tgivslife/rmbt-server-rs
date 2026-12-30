@@ -168,6 +168,9 @@ enum Length {
 
 /// Send random chunks of `size` bytes. The last one is marked with the termination byte 0xFF.
 /// Wait for the client's "OK", then send `TIME <nanoseconds>`.
+///
+/// The statistics grow with each write, as many clients leave before the end: RTR's apps do so as
+/// soon as their time is over.
 fn download(
     stream: &mut Stream,
     size: usize,
@@ -176,10 +179,11 @@ fn download(
 ) -> io::Result<()> {
     let mut chunks = ChunkSender::new(stream, size)?;
     let start = Instant::now();
+    // Up to the end of the last write.
+    let mut elapsed = Duration::ZERO;
     let mut sent = 0;
     let mut bytes_sent = 0u64;
     loop {
-        let elapsed = start.elapsed();
         let left = match length {
             Length::Time(time) if elapsed >= time => 1,
             Length::Time(_) => usize::MAX,
@@ -187,14 +191,16 @@ fn download(
         };
         let count = chunks_per_write(chunks.size_with_head(), bytes_sent, elapsed).min(left);
         chunks.send(count, count == left)?;
+        let bytes = count as u64 * size as u64;
+        let now = start.elapsed();
+        stats.add_download(bytes, now.saturating_sub(elapsed).as_nanos());
+        elapsed = now;
         sent += count;
-        bytes_sent += count as u64 * size as u64;
+        bytes_sent += bytes;
         if count == left {
             break;
         }
     }
-    // Record server-side download throughput (send duration, before the client ACK).
-    stats.add_download(bytes_sent, start.elapsed().as_nanos());
 
     // Wait for client acknowledgement.
     let ack = stream.read_line()?;
@@ -216,6 +222,8 @@ fn download(
 /// For PUT: send `TIME <t> BYTES <b>` after each chunk, but at most every 1 ms.
 /// For PUTNORESULT: no intermediate feedback.
 /// Both: send final `TIME <ns>` after receiving the terminal chunk.
+///
+/// The statistics grow with each chunk, as a client may leave before the end.
 fn handle_put(
     stream: &mut Stream,
     arg_chunk: &str,
@@ -236,17 +244,22 @@ fn handle_put(
     stream.write_line("OK\n")?;
 
     let start = Instant::now();
+    // Up to the end of the last chunk.
+    let mut elapsed = Duration::ZERO;
     let mut total_bytes = 0u64;
     let mut buf = vec![0u8; *chunk_size];
     let mut last_report_ns: Option<u128> = None;
 
     loop {
         stream.read_exact(&mut buf)?;
+        let now = start.elapsed();
+        stats.add_upload(*chunk_size as u64, now.saturating_sub(elapsed).as_nanos());
+        elapsed = now;
         total_bytes += *chunk_size as u64;
         let last_byte = buf[*chunk_size - 1];
 
         if send_intermediate {
-            let elapsed_ns = start.elapsed().as_nanos();
+            let elapsed_ns = elapsed.as_nanos();
             if last_report_ns.is_none_or(|last| elapsed_ns - last >= 1_000_000) {
                 last_report_ns = Some(elapsed_ns);
                 let line = format!("TIME {elapsed_ns} BYTES {total_bytes}\n");
@@ -260,7 +273,6 @@ fn handle_put(
     }
 
     let total_ns = start.elapsed().as_nanos();
-    stats.add_upload(total_bytes, total_ns);
     stream.write_line(&format!("TIME {total_ns}\n"))?;
     Ok(())
 }

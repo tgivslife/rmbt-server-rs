@@ -369,6 +369,21 @@ fn a_measurement_is_reported_to_syslog() {
         (&event["dl_bytes"], &event["ul_bytes"]),
         (&8192.into(), &8192.into())
     );
+
+    // One that leaves in the middle of a download, as the apps for phones do.
+    let mut client = Client::connect(connect(p.tcp), false);
+    client.send(&format!("TOKEN {}", token()));
+    while client.line() != ACCEPT {}
+    client.send("GETTIME 30");
+    for _ in 0..1000 {
+        client.chunk(4096);
+    }
+    drop(client);
+    let (_, event) = std::iter::repeat_with(|| next_event(&collector))
+        .find(|(id, _)| id == "close")
+        .unwrap();
+    assert_eq!(event["end"], "disconnect");
+    assert!(event["dl_bytes"].as_u64() >= Some(1000 * 4096), "{event}");
 }
 
 #[test]

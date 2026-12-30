@@ -120,7 +120,7 @@ fn getchunks_sends_that_many_chunks() {
 }
 
 fn gettime(over_websocket: bool) {
-    let mut received = 0;
+    let (mut received, mut total) = (0, 0);
     let (result, stats) = run(over_websocket, |c| {
         let begin = Instant::now();
         command(c, "GETTIME 1 65536");
@@ -134,12 +134,13 @@ fn gettime(over_websocket: bool) {
             begin.elapsed()
         );
         c.send("OK");
-        assert!(time(&c.line()) >= 1_000_000_000);
+        total = time(&c.line());
         quit(c);
     });
     assert!(result.is_ok());
     assert_eq!(stats.download_bytes, received);
-    assert!(stats.download_ns >= 1_000_000_000);
+    // Without the wait for the answer, which the client's time has.
+    assert!((1_000_000_000..=total.into()).contains(&stats.download_ns));
 }
 
 #[test]
@@ -222,10 +223,10 @@ fn downloads_differ_from_each_other() {
 #[test]
 fn put_reports_what_has_arrived() {
     for over_websocket in [false, true] {
+        let mut before = 0;
         let (result, stats) = run(over_websocket, |c| {
             command(c, "PUT");
             assert_eq!(c.line(), "OK\n");
-            let mut before = 0;
             for (n, last) in [(1, 0x00), (2, 0x00), (3, 0xFF)] {
                 c.send_chunk(4096, last);
                 let (ns, bytes) = report(&c.line()).unwrap();
@@ -239,6 +240,7 @@ fn put_reports_what_has_arrived() {
         });
         assert!(result.is_ok());
         assert_eq!((stats.commands, stats.upload_bytes), (1, 3 * 4096));
+        assert_eq!(stats.upload_ns, before.into());
     }
 }
 
@@ -392,14 +394,68 @@ fn without_the_clients_ok_there_is_no_time() {
 fn a_client_that_disconnects_ends_the_loop() {
     let (result, _) = run(false, |c| assert_eq!(c.line(), ACCEPT));
     assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
+}
 
-    // In the middle of an upload.
+// ── Tests that the client breaks off ────────────────────────────────────────────
+
+/// How long a client does nothing before it leaves. The time of a test must not include it.
+const SILENCE: Duration = Duration::from_secs(1);
+
+#[test]
+fn a_download_counts_if_the_client_leaves() {
+    for over_websocket in [false, true] {
+        let (result, stats) = run(over_websocket, |c| {
+            // A short one first, as clients do it. It is complete.
+            command(c, "GETCHUNKS 1");
+            download(c, 4096);
+            c.send("OK");
+            time(&c.line());
+
+            command(c, "GETTIME 30");
+            for _ in 0..1000 {
+                c.chunk(4096);
+            }
+            thread::sleep(SILENCE);
+        });
+        assert!(result.is_err());
+        assert_eq!(stats.commands, 2);
+        assert!(stats.download_bytes >= 1001 * 4096, "{stats:?}");
+        let time = stats.download_ns;
+        assert!(time > 0 && time < SILENCE.as_nanos(), "{stats:?}");
+    }
+}
+
+#[test]
+fn a_download_counts_without_an_answer() {
     let (result, stats) = run(false, |c| {
-        command(c, "PUTNORESULT");
-        assert_eq!(c.line(), "OK\n");
-        c.send_chunk(4096, 0x00);
-        c.send_chunk(100, 0x00);
+        command(c, "GETCHUNKS 2");
+        download(c, 4096);
     });
     assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
-    assert_eq!(stats.upload_bytes, 0);
+    assert_eq!(stats.download_bytes, 2 * 4096);
+}
+
+#[test]
+fn an_upload_counts_if_the_client_leaves() {
+    for over_websocket in [false, true] {
+        let (result, stats) = run(over_websocket, |c| {
+            // A complete one first.
+            command(c, "PUTNORESULT");
+            assert_eq!(c.line(), "OK\n");
+            c.send_chunk(4096, 0xFF);
+            time(&c.line());
+
+            command(c, "PUTNORESULT");
+            assert_eq!(c.line(), "OK\n");
+            for _ in 0..3 {
+                c.send_chunk(4096, 0x00);
+            }
+            thread::sleep(SILENCE);
+            c.send_chunk(100, 0x00); // a part of a chunk does not count
+        });
+        assert!(result.is_err());
+        assert_eq!((stats.commands, stats.upload_bytes), (2, 4 * 4096));
+        let time = stats.upload_ns;
+        assert!(time > 0 && time < SILENCE.as_nanos(), "{stats:?}");
+    }
 }

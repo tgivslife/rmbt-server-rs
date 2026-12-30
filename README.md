@@ -261,6 +261,9 @@ over UDP with JSON in them. They are not encrypted, and one that gets lost is no
 `conn` is the number of the connection, also in the log. The `uuid` is what the client says: for v2 tokens
 the server cannot check it.
 
+`dl_...` and `ul_...` also include a test that the client broke off, up to that moment. On a slow line
+`dl_...` can be too high, as data still waiting in the send buffer counts as sent.
+
 | `end` | Why the connection ended |
 |---|---|
 | `quit` | The client was done and said so |
