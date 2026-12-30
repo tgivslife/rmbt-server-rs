@@ -215,6 +215,7 @@ fn listen_address_forms() {
         "[::1]443",
         "localhost:443",
         "1.2.3.4:x",
+        "1.2.3.4:+80",
     ] {
         assert!(parse_addr(bad).is_err(), "{bad:?}");
     }

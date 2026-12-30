@@ -141,31 +141,15 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
     }))
 }
 
-/// Parse a listen address: bare port, IPv4:port, [IPv6]:port.
+/// Parse a listen address: IPv4:port, [IPv6]:port, or a port alone, which means 0.0.0.0:port.
 pub fn parse_addr(s: &str) -> anyhow::Result<SocketAddr> {
     let s = s.trim();
-    if let Ok(sa) = s.parse::<SocketAddr>() {
-        return Ok(sa);
-    }
-    // [IPv6]:port
-    if s.starts_with('[')
-        && let Some(end) = s.rfind(']')
-        && let Some(port_str) = s[end + 1..].strip_prefix(':')
-        && let (Ok(ip), Ok(port)) = (s[1..end].parse::<Ipv6Addr>(), port_str.parse::<u16>())
-    {
-        return Ok(SocketAddr::new(IpAddr::V6(ip), port));
-    }
-    // IPv4:port
-    if let Some((ip_s, port_s)) = s.split_once(':')
-        && let (Ok(ip), Ok(port)) = (ip_s.parse::<Ipv4Addr>(), port_s.parse::<u16>())
-    {
-        return Ok(SocketAddr::new(IpAddr::V4(ip), port));
-    }
-    // bare port → 0.0.0.0:port
     if let Ok(port) = s.parse::<u16>() {
-        return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port));
+        return Ok(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)));
     }
-    Err(anyhow::anyhow!("invalid address: '{s}'"))
+    s.parse()
+        .ok()
+        .with_context(|| format!("invalid address: '{s}'"))
 }
 
 /// Parse a syslog target of the form `IP` or `IP:port` (port defaults to 514).
