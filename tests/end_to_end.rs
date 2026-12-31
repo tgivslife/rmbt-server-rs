@@ -718,6 +718,22 @@ fn the_log_has_full_addresses_only_if_wanted() {
     }
 }
 
+/// In the same words as the `close` event.
+#[test]
+fn the_log_says_why_a_connection_ended() {
+    let mut p = Program::start(&["-log", "info"]);
+    let login = format!("{UPGRADE}TOKEN {}\n", token());
+    for (id, (sent, logged)) in (1..).zip([
+        (format!("{login}QUIT\n"), format!("; uuid={UUID} (quit)")),
+        (login, format!("; uuid={UUID} (disconnect)")),
+        (format!("{UPGRADE}TOKEN a\n"), " (auth_failed)".to_string()),
+    ]) {
+        request(p.tcp, &sent);
+        let line = format!("[conn {id}] closing connection{logged}");
+        assert!(p.logged(&line), "{:#?}", p.log());
+    }
+}
+
 /// A token that is signed for this moment is enough for a measurement. So the log must not have
 /// the signatures that would be correct for a rejected token, nor those of an accepted one.
 #[test]

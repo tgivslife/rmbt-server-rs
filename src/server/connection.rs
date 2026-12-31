@@ -49,7 +49,10 @@ pub(super) fn serve(conn: &ConnInfo, tcp: Tcp, shared: &Shared, login: Counted) 
     let Outcome { greeting, stats } = &outcome;
     conn.report_close(greeting.as_ref(), start.elapsed(), stats, end);
     match greeting {
-        Some(g) => info!("[conn {}] closing connection; uuid={}", conn.id, g.uuid),
+        Some(g) => info!(
+            "[conn {}] closing connection; uuid={} ({end})",
+            conn.id, g.uuid
+        ),
         // Keep the closing line at the same level as the reason it reports: a
         // pre-upgrade disconnect is DEBUG, everything else stays INFO.
         None if end == "upgrade_disconnect" => {

@@ -62,7 +62,8 @@ change.
 
 - **Log:** it goes to stderr. Without `-log` there is none, except for the reason why the server does
   not start. Times are in the time zone of the system, in a container usually UTC, and end with the
-  difference from UTC, such as `+02:00`.
+  difference from UTC, such as `+02:00`. The last line of a connection has the reason why it ended,
+  such as `(quit)`, see [Events](#events).
 - **Ports below 1024** need a permission on Linux:
   `sudo setcap cap_net_bind_service=+ep target/release/rmbt-server`, again after each build.
 - **No proxy in front:** the server has to see the address of the client itself, for v2 tokens and
@@ -369,7 +370,8 @@ and the tokens in
   from a broken connection.
 - Downloads with small chunks are faster, as many chunks are sent at once.
 - An upload takes little memory, whatever its chunk size.
-- The log has no tokens and no signatures, and its times say how far they are from UTC.
+- The log has no tokens and no signatures, and its times say how far they are from UTC. After a login, it
+  also says why a connection ended.
 - Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact.
 - The greeting has a fixed version, see [above](#version-and-ip).
 
