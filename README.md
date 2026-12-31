@@ -158,8 +158,8 @@ numbers.
 | `-v`, `--version` | Show the version. |
 
 An address is a port (`8080`, only IPv4) or an IP address with a port (`127.0.0.1:8080`, `[::1]:8080`).
-`[::]:8080` alone also takes IPv4 on Linux, but not on Windows. Together with an IPv4 address on the same
-port it only takes IPv6. `-l` and `-L` can be given several times.
+`[::]:8080` alone also takes IPv4. Together with an IPv4 address on the same port it only takes IPv6. `-l`
+and `-L` can be given several times.
 
 On a machine without IPv6 the server leaves out `[::]` if there is an IPv4 address on the same port, as in
 the default. With `[::]` alone it does not start there: use `0.0.0.0` instead.

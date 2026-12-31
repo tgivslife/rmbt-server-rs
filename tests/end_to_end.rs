@@ -14,9 +14,7 @@ use tungstenite::{Error, Message, WebSocket};
 
 use crate::support::client::Client;
 use crate::support::net::{Collector, TempFile, TestCert, connect, next_event};
-#[cfg(unix)]
-use crate::support::program::free_addr;
-use crate::support::program::{Program, run};
+use crate::support::program::{Program, free_addr, run};
 use crate::support::{make_test_token, make_v1, now_secs, v2_bare};
 
 const UUID: &str = "8723358c-2037-4029-a70c-91e5d9d35cf3";
@@ -429,7 +427,7 @@ fn connection_ids_count_all_connections() {
 }
 
 // ── Listening on all addresses ──────────────────────────────────────────────────
-// Not on Windows, whose firewall would ask about it.
+// Only the last one is for Windows, too: its firewall would ask about the others.
 
 /// What `/version` answers on `port` over IPv4 and, if this system has it, over IPv6.
 #[cfg(unix)]
@@ -483,6 +481,16 @@ fn one_address_takes_both_families() {
         assert!(p.logged(&format!("connection from {client}")));
         assert!(answers_on(port));
     }
+}
+
+/// Without a setting of its own, the system decides whether an IPv6 socket takes IPv4, and Windows
+/// says no. This address needs it just as `[::]` does, but only this machine can reach it.
+#[test]
+fn ipv6_takes_ipv4_on_every_system() {
+    let port = free_addr().port();
+    let _p = Program::start(&["-l", &format!("[::ffff:127.0.0.1]:{port}")]);
+    let answer = request(([127, 0, 0, 1], port).into(), GET_VERSION);
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
 }
 
 // ── HTTP ────────────────────────────────────────────────────────────────────────

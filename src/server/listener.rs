@@ -39,8 +39,8 @@ struct Port {
 
 impl Listeners {
     pub(super) fn bind(tcp_addrs: &[SocketAddr], tls_addrs: &[SocketAddr]) -> anyhow::Result<Self> {
-        // On Linux `[::]` takes IPv4 clients too. It has to leave them to the IPv4 addresses that
-        // are given for the same port, or the port is taken for the second of the two.
+        // `[::]` takes IPv4 clients too. It has to leave them to the IPv4 addresses that are given
+        // for the same port, or the port is taken for the second of the two.
         let has_ipv4 = |port| {
             let mut all = tcp_addrs.iter().chain(tls_addrs);
             all.any(|addr| addr.is_ipv4() && addr.port() == port)
@@ -194,8 +194,8 @@ fn has_ipv6() -> bool {
     works(Domain::IPV6) || !works(Domain::IPV4)
 }
 
-/// Bind a TCP listener on the given address, like `TcpListener::bind`. With `ipv6_only`,
-/// `[::]` does not take IPv4 clients; without it the system decides.
+/// Bind a TCP listener on the given address, like `TcpListener::bind`. `[::]` also takes IPv4
+/// clients, except with `ipv6_only`.
 fn bind_listener(addr: SocketAddr, ipv6_only: bool) -> io::Result<TcpListener> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
     if cfg!(unix) {
@@ -203,8 +203,9 @@ fn bind_listener(addr: SocketAddr, ipv6_only: bool) -> io::Result<TcpListener> {
         // the option would let another program take the port as well.
         socket.set_reuse_address(true)?;
     }
-    if ipv6_only {
-        socket.set_only_v6(true)?;
+    if addr.is_ipv6() {
+        // The default differs between systems.
+        socket.set_only_v6(ipv6_only)?;
     }
     socket.bind(&addr.into())?;
     socket.listen(128)?;
