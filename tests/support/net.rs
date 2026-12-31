@@ -69,10 +69,9 @@ pub fn raw() -> (TcpStream, Stream) {
 /// A WebSocket stream on the server's side, and the client's WebSocket.
 pub fn websocket() -> (WebSocket<TcpStream>, Stream) {
     let (client, server) = tcp_pair();
-    let server = WebSocket::from_raw_socket(Transport::plain(server), Role::Server, None);
     (
         WebSocket::from_raw_socket(client, Role::Client, None),
-        Stream::websocket(server),
+        Stream::websocket(Transport::plain(server)),
     )
 }
 

@@ -221,16 +221,14 @@ fn handle_put(
     // Up to the end of the last chunk.
     let mut elapsed = Duration::ZERO;
     let mut total_bytes = 0u64;
-    let mut buf = vec![0u8; *chunk_size];
     let mut last_report_ns: Option<u128> = None;
 
     loop {
-        stream.read_exact(&mut buf)?;
+        let last_byte = stream.read_chunk(*chunk_size)?;
         let now = start.elapsed();
         stats.add_upload(*chunk_size as u64, now.saturating_sub(elapsed).as_nanos());
         elapsed = now;
         total_bytes += *chunk_size as u64;
-        let last_byte = buf[*chunk_size - 1];
 
         if send_intermediate {
             let elapsed_ns = elapsed.as_nanos();
@@ -245,6 +243,7 @@ fn handle_put(
             break;
         }
     }
+    stream.end_upload()?;
 
     let total_ns = start.elapsed().as_nanos();
     stream.write_line(&format!("TIME {total_ns}\n"))?;

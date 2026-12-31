@@ -136,7 +136,7 @@ fn without_token_check_no_key_file_is_needed() {
     measure(&mut Client::connect(connect(p.tcp), false), "anything");
 }
 
-/// Messages may only be that large after the login.
+/// Messages may only be that large in an upload.
 #[test]
 fn the_largest_chunk_goes_over_a_websocket() {
     let p = Program::start(&[]);
@@ -153,6 +153,43 @@ fn the_largest_chunk_goes_over_a_websocket() {
     c.send_chunk(4_194_304, 0xFF);
     assert!(c.line().starts_with("TIME "));
     assert_eq!(c.line(), ACCEPT);
+}
+
+/// The server only needs the last byte of a chunk, so it does not keep the others.
+#[test]
+#[cfg(target_os = "linux")]
+fn uploads_with_large_chunks_need_little_memory() {
+    const SIZE: usize = 4_194_304;
+    const CLIENTS: usize = 10;
+    for over_websocket in [false, true] {
+        let p = Program::start(&["--no-token-check", "-t", "10", "--logins-per-address", "0"]);
+        let mut clients: Vec<_> = (0..CLIENTS)
+            .map(|_| {
+                let mut c = Client::connect(connect(p.tcp), over_websocket);
+                for _ in 0..2 {
+                    c.line();
+                }
+                c.send(&format!("TOKEN {UUID}_1_x"));
+                for _ in 0..3 {
+                    c.line();
+                }
+                c
+            })
+            .collect();
+        let before = p.peak_memory();
+        // All of them are in the middle of a chunk at the same time.
+        for c in &mut clients {
+            c.send(&format!("PUTNORESULT {SIZE}"));
+            assert_eq!(c.line(), "OK\n");
+            c.send_data(&vec![0x55; SIZE - 1]);
+        }
+        for c in &mut clients {
+            c.send_data(&[0xFF]);
+            assert!(c.line().starts_with("TIME "));
+        }
+        let grown = (p.peak_memory() - before) / 1024;
+        assert!(grown < 10, "{grown} MiB, WebSocket: {over_websocket}");
+    }
 }
 
 const GET_VERSION: &str = "GET /version HTTP/1.1\r\n\r\n";

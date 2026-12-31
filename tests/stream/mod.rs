@@ -1,8 +1,9 @@
+mod frames;
 mod tcp;
 mod transport;
 
 use std::io::{self, ErrorKind, IoSlice, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{iter, thread};
 
 use rmbt_server::config::constants::{MAX_HEAD_SIZE, MAX_LINE_LENGTH};
@@ -59,9 +60,19 @@ fn raw_data_after_a_line_is_kept() {
     client.write_all(b"PUT\n12").unwrap();
     assert_eq!(s.read_line().unwrap(), "PUT");
     client.write_all(b"345678").unwrap();
-    let mut buf = [0u8; 8];
-    s.read_exact(&mut buf).unwrap();
-    assert_eq!(&buf, b"12345678");
+    assert_eq!(s.read_chunk(8).unwrap(), b'8');
+}
+
+#[test]
+fn a_raw_chunk_ends_with_its_last_byte() {
+    let (mut client, mut s) = raw();
+    client.write_all(b"1234567890").unwrap();
+    assert_eq!([4, 1, 3].map(|size| s.read_chunk(size).unwrap()), *b"458");
+    drop(client);
+    assert_eq!(
+        s.read_chunk(3).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
 }
 
 #[test]
@@ -120,36 +131,22 @@ fn websocket_lines_come_as_text_or_binary() {
 }
 
 #[test]
-fn websocket_chunks_are_joined_from_frames() {
-    let (mut client, mut s) = websocket();
-    client.send(Message::binary(vec![1u8; 3])).unwrap();
-    client.send(Message::text("ab")).unwrap();
-    client.send(Message::binary(vec![2u8; 3])).unwrap();
-    let mut buf = [0u8; 8];
-    s.read_exact(&mut buf).unwrap();
-    assert_eq!(buf, [1, 1, 1, b'a', b'b', 2, 2, 2]);
-}
-
-#[test]
 fn websocket_data_beyond_the_chunk_belongs_to_the_next() {
     let (mut client, mut s) = websocket();
-    let mut buf = [0u8; 4];
     client.send(Message::binary(&b"1234567890"[..])).unwrap();
     client.send(Message::text("abcdef")).unwrap();
-    for chunk in [b"1234", b"5678", b"90ab", b"cdef"] {
-        s.read_exact(&mut buf).unwrap();
-        assert_eq!(&buf, chunk);
+    for last in *b"48bf" {
+        assert_eq!(s.read_chunk(4).unwrap(), last);
     }
 
     // But not to a line, which is always a message of its own, nor to what follows it.
     client.send(Message::binary(&b"12345"[..])).unwrap();
     client.send(Message::text("PING\n")).unwrap();
     client.send(Message::binary(&b"next"[..])).unwrap();
-    s.read_exact(&mut buf).unwrap();
-    assert_eq!(&buf, b"1234");
+    assert_eq!(s.read_chunk(4).unwrap(), b'4');
+    s.end_upload().unwrap();
     assert_eq!(s.read_line().unwrap(), "PING");
-    s.read_exact(&mut buf).unwrap();
-    assert_eq!(&buf, b"next");
+    assert_eq!(s.read_chunk(4).unwrap(), b't');
 }
 
 #[test]
@@ -164,7 +161,7 @@ fn websocket_close_ends_the_stream() {
     let (mut client, mut s) = websocket();
     client.close(None).unwrap();
     assert_eq!(
-        s.read_exact(&mut [0u8; 4]).unwrap_err().kind(),
+        s.read_chunk(4).unwrap_err().kind(),
         ErrorKind::ConnectionReset
     );
 }
@@ -173,7 +170,7 @@ fn websocket_close_ends_the_stream() {
 #[test]
 fn a_lost_websocket_connection_is_reported_as_such() {
     let reads: [fn(&mut Stream) -> io::Result<()>; 2] =
-        [|s| s.read_line().map(drop), |s| s.read_exact(&mut [0; 4])];
+        [|s| s.read_line().map(drop), |s| s.read_chunk(4).map(drop)];
     for read in reads {
         let (client, mut s) = websocket();
         drop(client);
@@ -225,7 +222,10 @@ fn the_clients_closing_message_gets_an_answer() {
     let (mut client, mut s) = websocket();
     client.close(None).unwrap();
     s.read_line().unwrap_err();
+    // Nothing more to wait for.
+    let start = Instant::now();
     s.close(true);
+    assert!(start.elapsed() < Duration::from_millis(500));
     drop(s);
     let error = iter::repeat_with(|| client.read()).find_map(Result::err);
     assert!(matches!(error, Some(Error::ConnectionClosed)), "{error:?}");

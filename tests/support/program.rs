@@ -178,6 +178,14 @@ impl Program {
         );
     }
 
+    /// The most memory it has had so far, in KiB.
+    #[cfg(target_os = "linux")]
+    pub fn peak_memory(&self) -> usize {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        peak.unwrap().trim_end_matches("kB").trim().parse().unwrap()
+    }
+
     /// Wait for the program to end.
     #[cfg(unix)]
     pub fn ended(&mut self) -> ExitStatus {

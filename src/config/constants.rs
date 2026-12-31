@@ -26,6 +26,9 @@ pub const MIN_CHUNK_SIZE: u32 = 4096;
 /// Maximum chunk size a client may request (4 MiB).
 pub const MAX_CHUNK_SIZE: u32 = 4_194_304;
 
+/// The most that is read from a connection at once, and kept of an upload.
+pub const READ_BUFFER_SIZE: usize = 64 * 1024;
+
 /// The most that a download hands over in one write, unless a single chunk is larger.
 pub const MAX_WRITE_SIZE: usize = 64 * 1024;
 

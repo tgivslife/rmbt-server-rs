@@ -4,6 +4,7 @@ mod address_limit;
 mod connection;
 
 use std::io::{ErrorKind, Read, Write};
+use std::iter;
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +16,9 @@ use rmbt_server::config::constants::GREETING;
 use rmbt_server::server::Server;
 use rustls::version::TLS13;
 use socket2::{Domain, Socket, Type};
+use tungstenite::protocol::frame::Frame;
+use tungstenite::protocol::frame::coding::{Data, OpCode};
+use tungstenite::{Error, Message};
 
 use crate::support::client::Client;
 use crate::support::net::{Collector, TempFile, TestCert, connect, next_event};
@@ -187,6 +191,95 @@ fn an_upload_has_a_time_limit() {
     let took = start.elapsed();
     assert!((950..2500).contains(&took.as_millis()), "{took:?}");
     assert_eq!(server.ends(1), ["timeout"]);
+}
+
+/// Neither may the message with the last chunk go on for ever.
+#[test]
+fn an_upload_over_a_websocket_has_a_time_limit() {
+    // The last chunk, or just a part of one, in a message that has more to come.
+    for start in [&[0xFF; 4096][..], &[0xFF; 100]] {
+        let server = Running::start(&Config {
+            upload_limit: Duration::from_secs(1),
+            ..workers(2)
+        });
+        let mut c = log_in(Client::connect(connect(server.tcp), true), 0);
+        c.send("PUTNORESULT");
+        assert_eq!(c.line(), "OK\n");
+        let Client::WebSocket(mut c) = c else {
+            unreachable!()
+        };
+        let mut send = |data: &[u8], kind| {
+            let part = Frame::message(data.to_vec(), OpCode::Data(kind), false);
+            c.send(Message::Frame(part))
+        };
+        send(start, Data::Binary).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) && send(&[0; 10], Data::Continue).is_ok() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let took = start.elapsed();
+        assert!((950..2500).contains(&took.as_millis()), "{took:?}");
+        assert_eq!(server.ends(1), ["timeout"]);
+    }
+}
+
+/// Also if the client breaks the rules after the login: the server says goodbye and waits for the
+/// answer, whatever else is still on its way.
+#[test]
+fn a_websocket_ends_cleanly_after_an_error() {
+    let part = |size, kind, last| Frame::message(vec![b'x'; size], OpCode::Data(kind), last);
+    let split = |size, count| -> Vec<Frame> {
+        let kind = |i| if i == 0 { Data::Text } else { Data::Continue };
+        (0..count)
+            .map(|i| part(size, kind(i), i == count - 1))
+            .collect()
+    };
+    let cases = [
+        ("", split(1500, 1)),
+        ("", split(200_000, 1)),
+        ("", split(2_000_000, 1)),
+        ("", split(131_000, 16)),
+        ("", split(300, 100)),
+        (
+            "",
+            vec![
+                Frame::ping(vec![b'x'; 2000]),
+                part(2_000_000, Data::Binary, true),
+            ],
+        ),
+        // The command is refused, but the client sends its data anyway.
+        ("PUT 100", vec![part(2_000_000, Data::Binary, true)]),
+        // A message within another one.
+        (
+            "PUT",
+            [split(4096, 2), split(100_000, 2)]
+                .map(|mut parts| parts.remove(0))
+                .into(),
+        ),
+    ];
+    let server = Running::start(&workers(2));
+    for _ in 0..5 {
+        for (case, (command, frames)) in cases.iter().enumerate() {
+            let mut c = log_in(Client::connect(connect(server.tcp), true), 0);
+            if !command.is_empty() {
+                c.send(command);
+            }
+            let Client::WebSocket(mut c) = c else {
+                unreachable!()
+            };
+            let start = Instant::now();
+            for frame in frames {
+                c.send(Message::Frame(frame.clone())).unwrap();
+            }
+            let end = iter::repeat_with(|| c.read()).find_map(Result::err);
+            assert!(
+                matches!(end, Some(Error::ConnectionClosed)),
+                "{case}: {end:?}"
+            );
+            assert!(start.elapsed() < Duration::from_millis(500), "{case}");
+            assert_eq!(server.ends(1), ["error"], "{case}");
+        }
+    }
 }
 
 /// After the login, nothing else ends a client that keeps its connection open and does nothing.

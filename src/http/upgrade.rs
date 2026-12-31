@@ -4,12 +4,10 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use log::debug;
 use sha1::{Digest, Sha1};
 use std::io;
-use tungstenite::WebSocket;
-use tungstenite::protocol::{Role, WebSocketConfig};
 
 use super::{Request, Response, ip, version};
 use crate::config::SecretKey;
-use crate::config::constants::{GREETING, MAX_LINE_LENGTH};
+use crate::config::constants::GREETING;
 use crate::events::ConnInfo;
 use crate::stream::{Stream, Transport};
 
@@ -133,13 +131,5 @@ fn websocket_handshake(
         .connection_header("Sec-WebSocket-Accept", &accept)
         .send(&mut transport, add_hsts)?;
 
-    // Promote the transport to a WebSocket stream using tungstenite for framing.
-    // Role::Server means tungstenite expects masked frames from clients and sends
-    // unmasked frames to clients (RFC 6455 §5.1).
-    // Until the login there are only lines, see `Stream::allow_chunks`.
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_LINE_LENGTH))
-        .max_frame_size(Some(MAX_LINE_LENGTH));
-    let ws = WebSocket::from_raw_socket(transport, Role::Server, Some(config));
-    Ok(Stream::websocket(ws))
+    Ok(Stream::websocket(transport))
 }

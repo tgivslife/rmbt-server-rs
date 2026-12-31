@@ -353,6 +353,7 @@ and the tokens in
 - WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end
   from a broken connection.
 - Downloads with small chunks are faster, as many chunks are sent at once.
+- An upload takes little memory, whatever its chunk size.
 - The log has no tokens and no signatures.
 - Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact.
 - The greeting has a fixed version, see [above](#version-and-ip).

@@ -121,7 +121,6 @@ pub fn run_greeting(
     };
 
     // ── Acknowledge and advertise chunk size range ────────────────────────────
-    stream.allow_chunks();
     stream.write_line("OK\n")?;
 
     let chunksize_line = format!("CHUNKSIZE {CHUNK_SIZE} {MIN_CHUNK_SIZE} {MAX_CHUNK_SIZE}\n");

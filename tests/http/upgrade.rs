@@ -2,10 +2,12 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::thread;
 
-use rmbt_server::config::constants::{GREETING, MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
+use rmbt_server::config::constants::{GREETING, MAX_LINE_LENGTH};
 use rmbt_server::http::{Upgrade, detect_and_upgrade};
 use rmbt_server::stream::{Stream, Transport};
 use tungstenite::protocol::Role;
+use tungstenite::protocol::frame::Frame;
+use tungstenite::protocol::frame::coding::{Data, OpCode};
 use tungstenite::{Message, WebSocket};
 
 use crate::support::net::{conn_info, serve, tcp_pair};
@@ -59,9 +61,9 @@ fn websocket_continues_with_frames() {
     assert_eq!(client.read().unwrap(), Message::text("OK\n"));
 }
 
-/// Before the login a WebSocket message may only be as long as a line, later as a chunk.
+/// Except in an upload, a WebSocket message may only be as long as a line.
 #[test]
-fn websocket_messages_have_a_maximum_size() {
+fn websocket_lines_have_a_maximum_size() {
     let request = "GET /rmbt HTTP/1.1\r\nupgrade: WebSocket\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     let connect = || {
         let (client, stream) = upgrade(request, WEBSOCKET_101);
@@ -89,25 +91,14 @@ fn websocket_messages_have_a_maximum_size() {
     let error = s.read_line().unwrap_err().to_string();
     assert!(error.contains("too long"), "{error}");
 
-    let chunk = MAX_CHUNK_SIZE as usize;
-    for (size, fits) in [(chunk, true), (chunk + 1, false)] {
-        let (mut client, mut s) = connect();
-        s.allow_chunks();
-        let sent = thread::spawn(move || {
-            let _ = client.send(Message::binary(vec![0; size]));
-            client
-        });
-        assert_eq!(s.read_exact(&mut vec![0; chunk]).is_ok(), fits, "{size}");
-        drop(s);
-        sent.join().unwrap();
-    }
-    // A line is still a line.
+    // All frames of a message count.
     let (mut client, mut s) = connect();
-    s.allow_chunks();
-    client
-        .send(Message::text("x".repeat(MAX_LINE_LENGTH + 1)))
-        .unwrap();
-    assert_eq!(s.read_line().unwrap_err().kind(), ErrorKind::InvalidData);
+    for kind in [Data::Text, Data::Continue] {
+        let part = Frame::message("x".repeat(MAX_LINE_LENGTH), OpCode::Data(kind), false);
+        client.send(Message::Frame(part)).unwrap();
+    }
+    let error = s.read_line().unwrap_err().to_string();
+    assert!(error.contains("too long"), "{error}");
 }
 
 #[test]

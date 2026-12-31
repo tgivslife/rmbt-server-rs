@@ -10,8 +10,8 @@ use crate::stream::Tcp;
 
 /// Unified transport layer: either a plain TCP socket or a TLS-wrapped socket.
 ///
-/// Both variants implement `Read + Write` so that `tungstenite::WebSocket<Transport>`
-/// works for WebSocket-over-TCP and WebSocket-over-TLS with no extra boxing.
+/// Both variants implement `Read + Write`, so that `Frames` and with it the WebSocket work over TCP
+/// and TLS with no extra boxing.
 pub enum Transport {
     Plain(Tcp),
     // Boxed: a `ServerConnection` holds sizeable TLS state, so keeping it inline

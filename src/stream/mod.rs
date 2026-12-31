@@ -1,23 +1,27 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-/// Transport-level I/O: plain TCP or TLS-wrapped TCP.
-///
-/// Both variants implement `Read + Write` so they can be passed directly to
-/// `tungstenite::WebSocket` for WebSocket framing, or used as-is for raw RMBT.
+//! Transport-level I/O: plain TCP or TLS-wrapped TCP.
+//!
+//! Both variants implement `Read + Write`, so that they can be used as they are for raw RMBT, or
+//! with `Frames` and `tungstenite::WebSocket` on top for WebSocket framing.
+
+mod frames;
 mod tcp;
 mod transport;
 
 pub use tcp::{Tcp, TcpHandle};
 pub use transport::{Transport, canonical};
 
+use frames::Frames;
+
 use std::io::{self, BufRead, BufReader, IoSlice, Read, Write};
 use std::time::Duration;
-use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::FrameHeader;
 use tungstenite::protocol::frame::coding::{CloseCode, Data, OpCode};
-use tungstenite::{Bytes, Error, Message, Utf8Bytes, WebSocket, error::ProtocolError};
+use tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
+use tungstenite::{Error, Message, Utf8Bytes, WebSocket, error::ProtocolError};
 
-use crate::config::constants::{GOODBYE_LIMIT_SECS, MAX_CHUNK_SIZE, MAX_LINE_LENGTH};
+use crate::config::constants::{GOODBYE_LIMIT_SECS, MAX_LINE_LENGTH, READ_BUFFER_SIZE};
 
 // ─── Stream ──────────────────────────────────────────────────────────────────
 
@@ -30,25 +34,28 @@ pub enum Stream {
     /// Plain TCP or TLS — RMBT lines sent as raw bytes.
     Raw(BufReader<Transport>),
     /// WebSocket over TCP or TLS — RMBT lines sent as text/binary frames.
-    WebSocket {
-        /// Boxed: `tungstenite::WebSocket` is far larger than `BufReader`, so keeping
-        /// it inline would size every `Stream` (including raw ones) to the WS variant.
-        socket: Box<WebSocket<Transport>>,
-        /// What the last message has beyond the chunk it was read for.
-        rest: Bytes,
-    },
+    ///
+    /// Boxed: `tungstenite::WebSocket` is far larger than `BufReader`, so keeping
+    /// it inline would size every `Stream` (including raw ones) to the WS variant.
+    WebSocket(Box<WebSocket<Frames>>),
 }
 
 impl Stream {
     pub fn raw(transport: Transport) -> Self {
-        Stream::Raw(BufReader::new(transport))
+        Stream::Raw(BufReader::with_capacity(READ_BUFFER_SIZE, transport))
     }
 
-    pub fn websocket(socket: WebSocket<Transport>) -> Self {
-        Stream::WebSocket {
-            socket: Box::new(socket),
-            rest: Bytes::new(),
-        }
+    /// The server's side of a WebSocket, after the handshake.
+    pub fn websocket(transport: Transport) -> Self {
+        // The library only gets lines to read, see `Frames`.
+        let config = WebSocketConfig::default()
+            .read_buffer_size(MAX_LINE_LENGTH)
+            .max_message_size(Some(MAX_LINE_LENGTH));
+        let frames = Frames::new(transport);
+        // Role::Server: it expects masked frames from clients and sends unmasked ones
+        // (RFC 6455 §5.1).
+        let socket = WebSocket::from_raw_socket(frames, Role::Server, Some(config));
+        Stream::WebSocket(Box::new(socket))
     }
 
     /// Read one newline-terminated protocol line (newline is stripped).
@@ -85,20 +92,11 @@ impl Stream {
                     io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in line")
                 })
             }
-            Stream::WebSocket { socket: ws, rest } => {
-                // A line is a message of its own, so this came after the last chunk of an upload.
-                rest.clear();
+            Stream::WebSocket(ws) => {
                 // WebSocket frames arrive complete; keep reading until we get a
                 // text or binary frame (skip control frames like Ping/Pong).
                 loop {
                     match ws.read() {
-                        // As on a raw connection. After the login a message may be larger.
-                        Ok(message) if message.len() > MAX_LINE_LENGTH => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "line too long",
-                            ));
-                        }
                         Ok(Message::Text(t)) => {
                             return Ok(t.trim_end_matches('\n').trim_end_matches('\r').to_string());
                         }
@@ -127,9 +125,7 @@ impl Stream {
     pub fn write_line(&mut self, line: &str) -> io::Result<()> {
         match self {
             Stream::Raw(br) => br.get_mut().write_all(line.as_bytes()),
-            Stream::WebSocket { socket, .. } => {
-                socket.send(Message::text(line)).map_err(websocket_error)
-            }
+            Stream::WebSocket(ws) => ws.send(Message::text(line)).map_err(websocket_error),
         }
     }
 
@@ -137,9 +133,9 @@ impl Stream {
     /// the head of a binary message over WebSocket, otherwise nothing.
     pub fn start_chunks(&mut self, size: usize) -> io::Result<Vec<u8>> {
         let mut head = Vec::new();
-        if let Stream::WebSocket { socket, .. } = self {
+        if let Stream::WebSocket(ws) = self {
             // The chunks go past the WebSocket's own buffer.
-            socket.flush().map_err(websocket_error)?;
+            ws.flush().map_err(websocket_error)?;
             let binary = FrameHeader {
                 opcode: OpCode::Data(Data::Binary),
                 ..FrameHeader::default()
@@ -167,46 +163,34 @@ impl Stream {
         Ok(())
     }
 
-    /// Read exactly `buf.len()` bytes, whatever the WebSocket messages they come in. What the
-    /// last one has beyond that is kept for the next call.
-    pub fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        match self {
-            Stream::Raw(br) => br.read_exact(buf),
-            Stream::WebSocket { socket, rest } => {
-                let mut filled = 0;
-                while filled < buf.len() {
-                    if rest.is_empty() {
-                        match socket.read() {
-                            Ok(data @ (Message::Binary(_) | Message::Text(_))) => {
-                                *rest = data.into_data();
-                            }
-                            Ok(Message::Close(_)) => {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::ConnectionReset,
-                                    "ws close",
-                                ));
-                            }
-                            Ok(_) => {} // ping/pong/continuation
-                            Err(e) => return Err(websocket_error(e)),
-                        }
-                    }
-                    let n = rest.len().min(buf.len() - filled);
-                    buf[filled..filled + n].copy_from_slice(&rest.split_to(n));
-                    filled += n;
-                }
-                Ok(())
-            }
+    /// Read a chunk of `size` bytes, whatever the WebSocket messages they come in. Returns its last
+    /// byte, the only one that matters. So the others are not kept: a chunk may have 4 MiB.
+    pub fn read_chunk(&mut self, size: usize) -> io::Result<u8> {
+        let mut left = size;
+        let mut last_byte = 0;
+        while left > 0 {
+            let taken = match self {
+                Stream::Raw(br) => match frames::take(br, left)? {
+                    (0, _) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    taken => taken,
+                },
+                Stream::WebSocket(ws) => take_data(ws, left)?,
+            };
+            left -= taken.0;
+            last_byte = taken.1;
         }
+        Ok(last_byte)
     }
 
-    /// Accept WebSocket messages with a whole chunk from now on, not only lines.
-    pub fn allow_chunks(&mut self) {
-        if let Stream::WebSocket { socket, .. } = self {
-            socket.set_config(|config| {
-                config.max_message_size = Some(MAX_CHUNK_SIZE as usize);
-                config.max_frame_size = Some(MAX_CHUNK_SIZE as usize);
-            });
+    /// Wait for the end of the WebSocket message with the last chunk. What it has after the chunk is
+    /// ignored, as in the original.
+    pub fn end_upload(&mut self) -> io::Result<()> {
+        if let Stream::WebSocket(ws) = self {
+            while ws.get_ref().unfinished {
+                take_data(ws, usize::MAX)?;
+            }
         }
+        Ok(())
     }
 
     /// Say goodbye, so that the client can tell the end from a broken connection: with the closing
@@ -220,13 +204,15 @@ impl Stream {
     pub fn close(&mut self, wait: bool) {
         let limit = Duration::from_secs(GOODBYE_LIMIT_SECS);
         self.tcp().set_time_limit(Some(limit));
-        if let Stream::WebSocket { socket, .. } = self {
+        if let Stream::WebSocket(ws) = self {
             // If the client was first, this sends the answer to its message instead.
-            let _ = socket.close(Some(CloseFrame {
+            let _ = ws.close(Some(CloseFrame {
                 code: CloseCode::Normal,
                 reason: Utf8Bytes::default(),
             }));
-            while wait && socket.read().is_ok() {}
+            ws.get_mut().closing = true;
+            // Not if the client was first.
+            while wait && ws.can_read() && take_data(ws, usize::MAX).is_ok() {}
         }
         self.transport_mut().close();
     }
@@ -234,7 +220,7 @@ impl Stream {
     pub fn kind_name(&self) -> &'static str {
         match self {
             Stream::Raw(_) => "raw",
-            Stream::WebSocket { .. } => "websocket",
+            Stream::WebSocket(_) => "websocket",
         }
     }
 
@@ -246,14 +232,31 @@ impl Stream {
     fn transport(&self) -> &Transport {
         match self {
             Stream::Raw(br) => br.get_ref(),
-            Stream::WebSocket { socket, .. } => socket.get_ref(),
+            Stream::WebSocket(ws) => ws.get_ref().transport(),
         }
     }
 
     fn transport_mut(&mut self) -> &mut Transport {
         match self {
             Stream::Raw(br) => br.get_mut(),
-            Stream::WebSocket { socket, .. } => socket.get_mut(),
+            Stream::WebSocket(ws) => ws.get_mut().transport_mut(),
+        }
+    }
+}
+
+/// Take data of an upload, see `Frames::take_data`. The library reads what comes in between.
+fn take_data(ws: &mut WebSocket<Frames>, most: usize) -> io::Result<(usize, u8)> {
+    loop {
+        if let Some(taken) = ws.get_mut().take_data(most)? {
+            return Ok(taken);
+        }
+        match ws.read() {
+            Ok(Message::Close(_)) => {
+                return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
+            }
+            // Send the answer to a ping.
+            Ok(_) => ws.flush().map_err(websocket_error)?,
+            Err(e) => return Err(websocket_error(e)),
         }
     }
 }
