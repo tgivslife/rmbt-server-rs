@@ -216,7 +216,7 @@ fn serve_commands(
     shared: &Shared,
     stats: &mut ConnStats,
 ) -> Result<(), EndReason> {
-    run_commands(stream, conn.id, uuid, shared.config.upload_limit, stats).map_err(|e| {
+    run_commands(stream, conn.id, uuid, &shared.config, stats).map_err(|e| {
         // Ordinary client-initiated closes are normal, not errors.
         if is_client_disconnect(&e) {
             "disconnect"

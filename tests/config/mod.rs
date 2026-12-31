@@ -23,7 +23,8 @@ fn the_time_limits_without_options() {
     let limits = [
         config.login_limit,
         config.upload_limit,
+        config.measurement_limit,
         config.socket_timeout,
     ];
-    assert_eq!(limits, [30, 60, 30].map(Duration::from_secs));
+    assert_eq!(limits, [30, 60, 300, 30].map(Duration::from_secs));
 }

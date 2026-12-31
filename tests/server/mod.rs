@@ -193,6 +193,64 @@ fn an_upload_has_a_time_limit() {
     assert_eq!(server.ends(1), ["timeout"]);
 }
 
+/// Otherwise a few clients with a valid token could hold all workers for as long as they like.
+#[test]
+fn a_measurement_has_a_time_limit() {
+    let server = Running::start(&Config {
+        measurement_limit: Duration::from_secs(1),
+        ..workers(8)
+    });
+    // This one is in time: the wait for its token does not count.
+    let mut early = log_in(Client::connect(connect(server.tcp), false), 3);
+
+    let start = Instant::now();
+    let log_in = || log_in(Client::connect(connect(server.tcp), false), 0);
+    let mut after_an_upload = log_in();
+    after_an_upload.send("PUTNORESULT");
+    assert_eq!(after_an_upload.line(), "OK\n");
+    after_an_upload.send_chunk(4096, 0xFF);
+    while !after_an_upload.line().starts_with("ACCEPT ") {}
+    let upload = [&b"PUTNORESULT\n"[..], &[0xFF; 4096]].concat();
+    let clients = [
+        (log_in(), &b"HELLO\n"[..]),
+        (log_in(), b"PING\nOK\n"),
+        (after_an_upload, b"HELLO\n"),
+        // One upload after the other: none of them starts the time again.
+        (log_in(), &upload),
+        // In the middle of an upload, which could take longer.
+        (log_in(), b"PUT\n"),
+        // In the middle of a download that the client hardly reads.
+        (log_in(), b"GETTIME 1 4194304\n"),
+    ];
+    let count = clients.len();
+    thread::scope(|scope| {
+        for (client, text) in clients {
+            let Client::Raw(client) = client else {
+                unreachable!()
+            };
+            let mut s = client.into_inner();
+            s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+            scope.spawn(move || {
+                while start.elapsed() < Duration::from_secs(4) && s.write_all(text).is_ok() {
+                    let _ = s.read(&mut [0; 1024]);
+                    thread::sleep(Duration::from_millis(50));
+                }
+            });
+        }
+        let ends = server.ends(count);
+        let took = start.elapsed();
+        assert_eq!(ends, vec!["timeout"; count]);
+        assert!((950..2500).contains(&took.as_millis()), "{took:?}");
+    });
+
+    for line in ["OK", "CHUNKSIZE ", "ACCEPT "] {
+        assert!(early.line().starts_with(line));
+    }
+    early.send("QUIT");
+    assert_eq!(early.line(), "BYE\n");
+    assert_eq!(server.ends(1), ["quit"]);
+}
+
 /// Neither may the message with the last chunk go on for ever.
 #[test]
 fn an_upload_over_a_websocket_has_a_time_limit() {

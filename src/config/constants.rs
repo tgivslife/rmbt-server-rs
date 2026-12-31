@@ -47,7 +47,7 @@ pub const MAX_LINE_LENGTH: usize = 1024;
 /// Per-socket I/O inactivity timeout (seconds) — applied as `SO_RCVTIMEO`/`SO_SNDTIMEO`.
 ///
 /// This is a per-read/write inactivity bound, not a total-session deadline: for those see
-/// `LOGIN_LIMIT_SECS` and `UPLOAD_LIMIT_SECS`. It could
+/// `LOGIN_LIMIT_SECS`, `UPLOAD_LIMIT_SECS` and `MEASUREMENT_LIMIT_SECS`. It could
 /// be lowered (e.g. to 10s) to tighten the slow-client / slowloris worker-hold window;
 /// the trade-off is that very slow but legitimate links get less headroom (a single
 /// blocking download write or upload chunk must then complete within the shorter
@@ -60,6 +60,10 @@ pub const LOGIN_LIMIT_SECS: u64 = 30;
 
 /// How long one upload may take.
 pub const UPLOAD_LIMIT_SECS: u64 = 60;
+
+/// How long a client may stay after its login, whatever it does. The longest download and the
+/// longest upload together take 90 s, the measurements of RTR's clients up to about 30 s.
+pub const MEASUREMENT_LIMIT_SECS: u64 = 300;
 
 /// How long the server waits at the end for the closing message of a WebSocket client. A worker
 /// is busy for that time.

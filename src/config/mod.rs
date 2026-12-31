@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use constants::{LOGIN_LIMIT_SECS, SOCKET_TIMEOUT_SECS, UPLOAD_LIMIT_SECS};
+use constants::{LOGIN_LIMIT_SECS, MEASUREMENT_LIMIT_SECS, SOCKET_TIMEOUT_SECS, UPLOAD_LIMIT_SECS};
 
 pub mod constants;
 pub mod parser;
@@ -56,6 +56,8 @@ pub struct Config {
     pub login_limit: Duration,
     /// See `UPLOAD_LIMIT_SECS`.
     pub upload_limit: Duration,
+    /// See `MEASUREMENT_LIMIT_SECS`.
+    pub measurement_limit: Duration,
     /// See `SOCKET_TIMEOUT_SECS`.
     pub socket_timeout: Duration,
 
@@ -92,6 +94,7 @@ impl Default for Config {
             logins_per_address: None,
             login_limit: Duration::from_secs(LOGIN_LIMIT_SECS),
             upload_limit: Duration::from_secs(UPLOAD_LIMIT_SECS),
+            measurement_limit: Duration::from_secs(MEASUREMENT_LIMIT_SECS),
             socket_timeout: Duration::from_secs(SOCKET_TIMEOUT_SECS),
             secret_key_path: "secret.key".to_string(),
             check_token: true,

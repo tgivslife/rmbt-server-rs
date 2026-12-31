@@ -209,8 +209,9 @@ It does not apply to `/ip`, which always needs the v1 part.
 | Connections waiting for a free worker | 8 per worker, at most 4,096. One address can take three quarters of these places, but always 20. More are closed at once. |
 | Workers that serve one address without having a token from it yet | A quarter, at least 20 (`--logins-per-address`). More connections are closed. |
 | Time until the client has sent its token | 30 s |
+| Everything after the login | 5 minutes |
 | One upload | 60 s |
-| One download | 30 s or 300,000 chunks |
+| One download | 30 s or 300,000 chunks, but longer if the client reads slowly |
 | Waiting at the end for the closing message of a WebSocket client that has logged in | 1 s |
 | Client that neither sends nor reads anything | 30 s; on Linux about 60 s during a download |
 | Size of a chunk | 4 KiB to 4 MiB |
@@ -229,7 +230,8 @@ at warn level.
 - **With 20 workers or fewer** the default does not help. Set a lower limit. With 1 or 2 workers, one
   address can still fill the queue, whatever the limit is.
 
-It does not help against many addresses at once, nor against clients with a valid token.
+It does not help against many addresses at once, nor against clients with a valid token. Those can hold
+a worker for 5 minutes, and then need a new token.
 
 ## Stopping
 
@@ -347,7 +349,8 @@ and the tokens in
   - a key with fewer than 5 characters in the key file
   - `-t 0`, or an option without its value
 - A connection waits only if all workers are busy, not if a certain one is.
-- The login and each upload have a time limit, so that slow clients cannot hold the workers.
+- The login, each upload and the whole measurement have a time limit, so that slow clients cannot hold
+  the workers.
 - One address can only have a [limited number](#limits) of connections without a login.
 - SIGTERM works like Ctrl+C, and open connections can finish.
 - WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end

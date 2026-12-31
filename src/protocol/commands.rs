@@ -4,6 +4,7 @@ use log::{debug, info};
 use std::io;
 use std::time::{Duration, Instant};
 
+use crate::config::Config;
 use crate::config::constants::{
     CHUNK_SIZE, MAX_CHUNK_SIZE, MAX_CHUNKS, MAX_SECONDS, MIN_CHUNK_SIZE,
 };
@@ -17,18 +18,22 @@ const ACCEPT_LINE: &str = "ACCEPT GETCHUNKS GETTIME PUT PUTNORESULT PING QUIT\n"
 /// Main command dispatch loop — runs after the greeting/auth phase succeeds.
 ///
 /// Mirrors the infinite `for(;;)` loop in the C reference's `handle_connection()`.
-/// Each iteration sends the ACCEPT line and waits for one command. An upload may take up to
-/// `upload_limit`.
+/// Each iteration sends the ACCEPT line and waits for one command. All of them together may take
+/// up to `measurement_limit`, and each upload up to `upload_limit`.
 pub fn run_commands(
     stream: &mut Stream,
     conn_id: usize,
     uuid: &str,
-    upload_limit: Duration,
+    config: &Config,
     stats: &mut ConnStats,
 ) -> io::Result<()> {
     // The current chunk size negotiated with this client.
     let mut chunk_size: usize = CHUNK_SIZE;
     let mut unknown_logged = false;
+
+    let end = Instant::now() + config.measurement_limit;
+    let time_left = || end.saturating_duration_since(Instant::now());
+    stream.tcp().set_time_limit(Some(time_left()));
 
     loop {
         stream.write_line(ACCEPT_LINE)?;
@@ -55,9 +60,10 @@ pub fn run_commands(
             }
             "PUT" | "PUTNORESULT" => {
                 stats.commands += 1;
-                stream.tcp().set_time_limit(Some(upload_limit));
+                let limit = config.upload_limit.min(time_left());
+                stream.tcp().set_time_limit(Some(limit));
                 handle_put(stream, arg1, &mut chunk_size, cmd == "PUT", stats)?;
-                stream.tcp().set_time_limit(None);
+                stream.tcp().set_time_limit(Some(time_left()));
             }
             "PING" => {
                 stats.commands += 1;

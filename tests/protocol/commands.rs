@@ -3,6 +3,7 @@ use std::io::{self, ErrorKind};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rmbt_server::config::Config;
 use rmbt_server::events::ConnStats;
 use rmbt_server::protocol::commands::run_commands;
 
@@ -16,7 +17,7 @@ fn run(over_websocket: bool, talk: impl FnOnce(&mut Client)) -> (io::Result<()>,
     thread::scope(move |scope| {
         let served = scope.spawn(move || {
             let mut stats = ConnStats::new();
-            let result = run_commands(&mut stream, 1, "some-uuid", Duration::MAX / 4, &mut stats);
+            let result = run_commands(&mut stream, 1, "some-uuid", &Config::default(), &mut stats);
             (result, stats)
         });
         talk(&mut client);
@@ -446,7 +447,7 @@ fn the_time_of_a_download_ends_with_the_last_successful_write() {
             let served = scope.spawn(|| {
                 let mut stats = ConnStats::new();
                 let start = Instant::now();
-                run_commands(&mut stream, 1, "some-uuid", Duration::MAX / 4, &mut stats)
+                run_commands(&mut stream, 1, "some-uuid", &Config::default(), &mut stats)
                     .unwrap_err();
                 (stats, start.elapsed())
             });
