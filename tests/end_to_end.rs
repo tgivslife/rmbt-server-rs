@@ -591,7 +591,8 @@ fn events_have_the_name_of_the_machine() {
         (Some("own-name"), "own-name"),
     ] {
         let (_, collector) = Collector::new();
-        let _p = Program::start_with_hostname(variable, &["--syslog", &collector.addr()]);
+        let syslog = ["--syslog", &collector.addr()];
+        let _p = Program::start_with_variable("HOSTNAME", variable, &syslog);
         let event = collector.next();
         assert_eq!(event.split(' ').nth(2), Some(name), "{variable:?}: {event}");
     }
@@ -659,6 +660,20 @@ fn next_end(collector: &Collector) -> serde_json::Value {
 }
 
 // ── Log ─────────────────────────────────────────────────────────────────────────
+
+/// In local time, here that of India and that of Newfoundland.
+#[test]
+fn the_log_has_the_time_and_its_difference_from_utc() {
+    for (zone, difference) in [("IST-5:30", "+05:30"), ("NST3:30", "-03:30")] {
+        let mut p = Program::start_with_variable("TZ", Some(zone), &[]);
+        for line in p.log() {
+            let (time, _) = line.split_once(" [").unwrap();
+            assert!(time.ends_with(difference), "{line}");
+            let time: jiff::Timestamp = time.parse().unwrap();
+            assert!((now_secs() - time.as_second()).abs() < 20, "{line}");
+        }
+    }
+}
 
 #[test]
 fn the_log_has_full_addresses_only_if_wanted() {

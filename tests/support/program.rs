@@ -67,13 +67,13 @@ impl Program {
         Self::start_as(|| Command::new(PROGRAM), extra)
     }
 
-    /// The same, with this environment variable `HOSTNAME`, or without one.
-    pub fn start_with_hostname(name: Option<&str>, extra: &[&str]) -> Self {
+    /// The same, with this environment variable, or without it.
+    pub fn start_with_variable(name: &str, value: Option<&str>, extra: &[&str]) -> Self {
         let command = || {
             let mut program = Command::new(PROGRAM);
-            match name {
-                Some(name) => program.env("HOSTNAME", name),
-                None => program.env_remove("HOSTNAME"),
+            match value {
+                Some(value) => program.env(name, value),
+                None => program.env_remove(name),
             };
             program
         };
