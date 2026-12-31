@@ -78,6 +78,15 @@ impl Tcp {
         self.0.state().end_reason
     }
 
+    /// How many of the bytes sent the client has not confirmed yet. Only Linux says so, elsewhere it
+    /// is always 0.
+    pub fn unconfirmed(&self) -> u64 {
+        #[cfg(target_os = "linux")]
+        return unconfirmed(self.socket());
+        #[cfg(not(target_os = "linux"))]
+        0
+    }
+
     /// If the server ended the connection, say so instead of `result`.
     fn explain(&self, result: io::Result<usize>) -> io::Result<usize> {
         // Which kind the socket's own timeout has depends on the system.
@@ -149,6 +158,21 @@ fn cancel_waiting(socket: &TcpStream) {
     // function needs no memory from us; it stands for all operations on the handle.
     unsafe {
         CancelIoEx(socket.as_raw_socket() as HANDLE, std::ptr::null());
+    }
+}
+
+/// Also after the client has left.
+#[cfg(target_os = "linux")]
+fn unconfirmed(socket: &TcpStream) -> u64 {
+    use std::os::fd::AsRawFd;
+
+    let mut bytes: libc::c_int = 0;
+    // SAFETY: the function only writes to `bytes`, which is valid for the whole time.
+    let done = unsafe { libc::ioctl(socket.as_raw_fd(), libc::TIOCOUTQ, &raw mut bytes) } == 0;
+    if done {
+        bytes.try_into().unwrap_or(0)
+    } else {
+        0
     }
 }
 

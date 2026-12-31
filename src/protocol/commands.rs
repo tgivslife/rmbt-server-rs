@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::config::constants::{
     CHUNK_SIZE, MAX_CHUNK_SIZE, MAX_CHUNKS, MAX_SECONDS, MIN_CHUNK_SIZE,
 };
-use crate::events::ConnStats;
+use crate::events::{ConnStats, Purpose};
 use crate::logger::cut_long_words;
 use crate::protocol::chunks::{ChunkSender, chunks_per_write};
 use crate::stream::Stream;
@@ -155,17 +155,50 @@ enum Length {
 /// Send random chunks of `size` bytes. The last one is marked with the termination byte 0xFF.
 /// Wait for the client's "OK", then send `TIME <nanoseconds>`.
 ///
-/// The statistics grow with each write, as many clients leave before the end: RTR's apps do so as
-/// soon as their time is over.
+/// Many clients leave before the end: RTR's apps do so as soon as their time is over. The
+/// statistics then have what they got until that moment.
 fn download(
     stream: &mut Stream,
     size: usize,
     length: Length,
     stats: &mut ConnStats,
 ) -> io::Result<()> {
-    let mut chunks = ChunkSender::new(stream, size)?;
+    let chunks = ChunkSender::new(stream, size)?;
     let start = Instant::now();
-    // Up to the end of the last write.
+    let (bytes_sent, elapsed, result) = send_chunks(chunks, size, length, start);
+    // Only with its answer the client has everything. On a slow line much is still waiting in the
+    // system before.
+    let answer = result.and_then(|()| stream.read_line());
+    let total = start.elapsed();
+
+    let (bytes, time) = if answer.is_ok() {
+        (bytes_sent, total)
+    } else {
+        let tcp = stream.tcp();
+        // If the client was silent for too long, that is not part of the download.
+        let time = tcp.end_reason().map_or(total, |_| elapsed);
+        (bytes_sent.saturating_sub(tcp.unconfirmed()), time)
+    };
+    let purpose = match length {
+        Length::Time(_) => Purpose::Test,
+        Length::Chunks(_) => Purpose::Pretest,
+    };
+    stats.add_download(purpose, bytes, time.as_nanos());
+
+    if answer?.trim() != "OK" {
+        stream.write_line("ERR\n")?;
+        return Ok(());
+    }
+    stream.write_line(&format!("TIME {}\n", total.as_nanos()))
+}
+
+/// Returns the bytes sent and the time up to the end of the last write, also if one fails.
+fn send_chunks(
+    mut chunks: ChunkSender,
+    size: usize,
+    length: Length,
+    start: Instant,
+) -> (u64, Duration, io::Result<()>) {
     let mut elapsed = Duration::ZERO;
     let mut sent = 0;
     let mut bytes_sent = 0u64;
@@ -176,28 +209,17 @@ fn download(
             Length::Chunks(count) => count - sent,
         };
         let count = chunks_per_write(chunks.size_with_head(), bytes_sent, elapsed).min(left);
-        chunks.send(count, count == left)?;
-        let bytes = count as u64 * size as u64;
-        let now = start.elapsed();
-        stats.add_download(bytes, now.saturating_sub(elapsed).as_nanos());
-        elapsed = now;
+        let result = chunks.send(count, count == left);
+        if result.is_err() {
+            return (bytes_sent, elapsed, result);
+        }
+        elapsed = start.elapsed();
         sent += count;
-        bytes_sent += bytes;
+        bytes_sent += count as u64 * size as u64;
         if count == left {
-            break;
+            return (bytes_sent, elapsed, Ok(()));
         }
     }
-
-    // Wait for client acknowledgement.
-    let ack = stream.read_line()?;
-    if ack.trim() != "OK" {
-        stream.write_line("ERR\n")?;
-        return Ok(());
-    }
-
-    // Report the total elapsed time.
-    let total_ns = start.elapsed().as_nanos();
-    stream.write_line(&format!("TIME {total_ns}\n"))
 }
 
 // ─── PUT / PUTNORESULT ───────────────────────────────────────────────────────
@@ -222,6 +244,7 @@ fn handle_put(
     }
 
     stream.write_line("OK\n")?;
+    let purpose = stats.start_upload(send_intermediate);
 
     let start = Instant::now();
     // Up to the end of the last chunk.
@@ -232,7 +255,8 @@ fn handle_put(
     loop {
         let last_byte = stream.read_chunk(*chunk_size)?;
         let now = start.elapsed();
-        stats.add_upload(*chunk_size as u64, now.saturating_sub(elapsed).as_nanos());
+        let ns = now.saturating_sub(elapsed).as_nanos();
+        stats.add_upload(purpose, *chunk_size as u64, ns);
         elapsed = now;
         total_bytes += *chunk_size as u64;
 

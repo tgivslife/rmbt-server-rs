@@ -304,8 +304,17 @@ name of the machine, or what the environment variable `HOSTNAME` says (without s
 `conn` is the number of the connection, also in the log. The `uuid` is what the client says: for v2 tokens
 the server cannot check it.
 
-`dl_...` and `ul_...` also include a test that the client broke off, up to that moment. On a slow line
-`dl_...` can be too high, as data still waiting in the send buffer counts as sent.
+`dl_bytes`, `dl_ms` and `dl_mbps` are for the real download, without the short pretest that clients do
+first. `dl_total_bytes` has both. `ul_...` is the same for uploads. One measurement uses several
+connections, each with an event of its own. For its speed, add up the `dl_mbps` of those with the same
+`uuid`. A connection that only did a pretest has only the total. The sum is not exactly what the client
+shows, as each client has its own formula, and on bad lines the difference is larger.
+
+The real test is `GETTIME` and `PUT`, the pretest `GETCHUNKS` and `PUTNORESULT`. A `PUTNORESULT` that is
+the only upload of its connection counts as the test, as RTR's clients for the command line do it so.
+
+A test that the client broke off is included up to that moment. On Windows and behind a proxy `dl_...` can
+be too high then, as data that is still on its way to the client counts as received.
 
 | `end` | Why the connection ended |
 |---|---|
@@ -372,7 +381,9 @@ and the tokens in
 - An upload takes little memory, whatever its chunk size.
 - The log has no tokens and no signatures, and its times say how far they are from UTC. After a login, it
   also says why a connection ended.
-- Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact.
+- Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact. Downloads in them are what
+  the client got and how long that took. The pretest only counts for two new fields, `dl_total_bytes` and
+  `ul_total_bytes`.
 - The greeting has a fixed version, see [above](#version-and-ip).
 
 ## License

@@ -574,7 +574,7 @@ fn a_measurement_is_reported_to_syslog() {
         (&3.into(), &1.into())
     );
     assert_eq!(
-        (&event["dl_bytes"], &event["ul_bytes"]),
+        (&event["dl_total_bytes"], &event["ul_total_bytes"]),
         (&8192.into(), &8192.into())
     );
 

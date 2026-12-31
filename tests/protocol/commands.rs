@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rmbt_server::config::Config;
+use rmbt_server::config::constants::MAX_WRITE_SIZE;
 use rmbt_server::events::ConnStats;
 use rmbt_server::protocol::commands::run_commands;
 
@@ -114,7 +115,7 @@ fn getchunks_sends_that_many_chunks() {
         });
         assert!(result.is_ok());
         assert_eq!(
-            (stats.commands, stats.download_bytes),
+            (stats.commands, stats.download_total),
             (4, 4 * 4096 + 20_000 + 4_194_304)
         );
     }
@@ -330,7 +331,7 @@ fn an_upload_ends_with_the_last_chunk() {
         quit(c);
     });
     assert!(result.is_ok());
-    assert_eq!(stats.upload_bytes, 2 * 4096);
+    assert_eq!(stats.upload_total, 2 * 4096);
 }
 
 // ── Errors ──────────────────────────────────────────────────────────────────────
@@ -362,7 +363,7 @@ fn invalid_arguments_get_err_and_the_session_goes_on() {
         });
         assert!(result.is_ok());
         assert_eq!(stats.commands as usize, refused.len());
-        assert_eq!((stats.download_bytes, stats.upload_bytes), (0, 0));
+        assert_eq!((stats.download_total, stats.upload_total), (0, 0));
     }
 }
 
@@ -395,7 +396,7 @@ fn without_the_clients_ok_there_is_no_time() {
     assert!(result.is_ok());
     // The download was sent and counts, the ping does not.
     assert_eq!(
-        (stats.commands, stats.ping_count, stats.download_bytes),
+        (stats.commands, stats.ping_count, stats.download_total),
         (2, 0, 4096)
     );
 }
@@ -406,9 +407,72 @@ fn a_client_that_disconnects_ends_the_loop() {
     assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
 }
 
+// ── Test or pretest ─────────────────────────────────────────────────────────────
+
+/// GETTIME is the test, GETCHUNKS the pretest. The time goes on until the client has everything and
+/// says so.
+#[test]
+fn a_pretest_only_counts_for_the_total_of_the_downloads() {
+    let (mut test, mut total) = ((0, 0), 0);
+    let (result, stats) = run(false, |c| {
+        for line in ["GETCHUNKS 3", "GETTIME 1", "GETTIME 1", "GETCHUNKS 1"] {
+            command(c, line);
+            let mut bytes = 4096;
+            while c.chunk(4096)[4095] == 0x00 {
+                bytes += 4096;
+            }
+            thread::sleep(Duration::from_millis(50));
+            c.send("OK");
+            let ns = u128::from(time(&c.line()));
+            total += bytes;
+            if line.starts_with("GETTIME") {
+                test = (test.0 + bytes, test.1 + ns);
+            }
+        }
+        quit(c);
+    });
+    assert!(result.is_ok());
+    assert_eq!((stats.download_bytes, stats.download_ns), test);
+    assert_eq!(stats.download_total, total);
+}
+
+/// PUT is the test, PUTNORESULT the pretest. If it is the only upload, it is the test: so do RTR's
+/// clients for the command line.
+#[test]
+fn a_pretest_only_counts_for_the_total_of_the_uploads() {
+    // The first upload has one chunk, the second two, the third four.
+    for (commands, chunks) in [
+        (&["PUTNORESULT"][..], 1),
+        (&["PUTNORESULT", "PUTNORESULT", "PUTNORESULT"], 0),
+        (&["PUTNORESULT", "PUTNORESULT", "PUT"], 4),
+        (&["PUTNORESULT", "PUT", "PUTNORESULT"], 2),
+        (&["PUT", "PUTNORESULT"], 1),
+        (&["PUT", "PUT"], 3),
+    ] {
+        let mut total = 0;
+        let (result, stats) = run(false, |c| {
+            for (n, line) in commands.iter().enumerate() {
+                command(c, line);
+                assert_eq!(c.line(), "OK\n");
+                for left in (0..1 << n).rev() {
+                    c.send_chunk(4096, if left == 0 { 0xFF } else { 0x00 });
+                    total += 4096;
+                }
+                while report(&c.line()).is_some() {}
+            }
+            quit(c);
+        });
+        assert!(result.is_ok());
+        assert_eq!(stats.upload_bytes, chunks * 4096, "{commands:?}");
+        assert_eq!(stats.upload_total, total, "{commands:?}");
+        assert_eq!(stats.upload_ns == 0, chunks == 0, "{commands:?}");
+    }
+}
+
 // ── Tests that the client breaks off ────────────────────────────────────────────
 
-/// How long a client does nothing before it leaves. The time of a test must not include it.
+/// How long a client does nothing before it leaves. The time of an upload must not include it. That
+/// of a download does, as the client may still be receiving.
 const SILENCE: Duration = Duration::from_secs(1);
 
 #[test]
@@ -429,9 +493,27 @@ fn a_download_counts_if_the_client_leaves() {
         });
         assert!(result.is_err());
         assert_eq!(stats.commands, 2);
-        assert!(stats.download_bytes >= 1001 * 4096, "{stats:?}");
+        // The last write does not count if the client leaves during it.
+        let counted = stats.download_bytes + MAX_WRITE_SIZE as u64;
+        assert!(counted >= 1000 * 4096, "{stats:?}");
+        assert_eq!(stats.download_total, stats.download_bytes + 4096);
         assert!(stats.download_ns > 0);
     }
+}
+
+/// The system takes some MB from the server at once, and most of it never gets to this client.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_the_client_did_not_get_does_not_count() {
+    let (result, stats) = run(false, |c| {
+        command(c, "GETTIME 30");
+        thread::sleep(SILENCE);
+    });
+    assert!(result.is_err());
+    // It reads nothing, so it has what fits into its own buffer.
+    assert!((1..1_000_000).contains(&stats.download_bytes), "{stats:?}");
+    assert_eq!(stats.download_total, stats.download_bytes);
+    assert!(stats.download_ns >= (SILENCE / 2).as_nanos(), "{stats:?}");
 }
 
 /// The system may take one more write long after the client has stopped reading. So the client
@@ -474,7 +556,7 @@ fn a_download_counts_without_an_answer() {
         download(c, 4096);
     });
     assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
-    assert_eq!(stats.download_bytes, 2 * 4096);
+    assert_eq!(stats.download_total, 2 * 4096);
 }
 
 #[test]
@@ -487,7 +569,7 @@ fn an_upload_counts_if_the_client_leaves() {
             c.send_chunk(4096, 0xFF);
             time(&c.line());
 
-            command(c, "PUTNORESULT");
+            command(c, "PUT");
             assert_eq!(c.line(), "OK\n");
             for _ in 0..3 {
                 c.send_chunk(4096, 0x00);
@@ -496,7 +578,8 @@ fn an_upload_counts_if_the_client_leaves() {
             c.send_chunk(100, 0x00); // a part of a chunk does not count
         });
         assert!(result.is_err());
-        assert_eq!((stats.commands, stats.upload_bytes), (2, 4 * 4096));
+        assert_eq!((stats.commands, stats.upload_bytes), (2, 3 * 4096));
+        assert_eq!(stats.upload_total, 4 * 4096);
         let time = stats.upload_ns;
         assert!(time > 0 && time < SILENCE.as_nanos(), "{stats:?}");
     }

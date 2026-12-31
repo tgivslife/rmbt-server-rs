@@ -40,6 +40,14 @@ const FACILITY: u32 = 16;
 const SEV_NOTICE: u8 = 5;
 const SEV_INFO: u8 = 6;
 
+/// What a download or an upload is for. Clients do a short pretest first, to choose the chunk size
+/// and the number of connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Pretest,
+    Test,
+}
+
 /// Server-measured accounting for one connection, populated by the command handlers
 /// and reported in the `close` event. The RMBT server does not compute the client's
 /// final "quality" result — only what it can observe: bytes/time and ping RTT.
@@ -49,6 +57,11 @@ pub struct ConnStats {
     pub download_ns: u128,
     pub upload_bytes: u64,
     pub upload_ns: u128,
+    /// Bytes with those of the pretest, which the fields above leave out.
+    pub download_total: u64,
+    pub upload_total: u64,
+    /// The only upload so far may have been a pretest, see `start_upload`.
+    maybe_pretest: bool,
     pub ping_count: u32,
     pub ping_min_ns: u128,
     pub ping_max_ns: u128,
@@ -63,6 +76,9 @@ impl ConnStats {
             download_ns: 0,
             upload_bytes: 0,
             upload_ns: 0,
+            download_total: 0,
+            upload_total: 0,
+            maybe_pretest: false,
             ping_count: 0,
             ping_min_ns: u128::MAX,
             ping_max_ns: 0,
@@ -70,14 +86,36 @@ impl ConnStats {
         }
     }
 
-    pub fn add_download(&mut self, bytes: u64, ns: u128) {
-        self.download_bytes += bytes;
-        self.download_ns += ns;
+    pub fn add_download(&mut self, purpose: Purpose, bytes: u64, ns: u128) {
+        self.download_total += bytes;
+        if purpose == Purpose::Test {
+            self.download_bytes += bytes;
+            self.download_ns += ns;
+        }
     }
 
-    pub fn add_upload(&mut self, bytes: u64, ns: u128) {
-        self.upload_bytes += bytes;
-        self.upload_ns += ns;
+    /// PUT is the test, PUTNORESULT the pretest, which has several of them. But RTR's clients for the
+    /// command line use PUTNORESULT for the test, once on each connection. So the first one counts
+    /// until another upload follows.
+    pub fn start_upload(&mut self, is_put: bool) -> Purpose {
+        if self.maybe_pretest {
+            self.upload_bytes = 0;
+            self.upload_ns = 0;
+        }
+        self.maybe_pretest = !is_put && self.upload_total == 0;
+        if is_put || self.maybe_pretest {
+            Purpose::Test
+        } else {
+            Purpose::Pretest
+        }
+    }
+
+    pub fn add_upload(&mut self, purpose: Purpose, bytes: u64, ns: u128) {
+        self.upload_total += bytes;
+        if purpose == Purpose::Test {
+            self.upload_bytes += bytes;
+            self.upload_ns += ns;
+        }
     }
 
     pub fn add_ping(&mut self, ns: u128) {
@@ -232,11 +270,17 @@ impl ConnInfo {
                     .float("dl_ms", ns_to_ms(stats.download_ns))
                     .float("dl_mbps", mbps(stats.download_bytes, stats.download_ns));
             }
+            if stats.download_total > 0 {
+                event = event.int("dl_total_bytes", stats.download_total);
+            }
             if stats.upload_bytes > 0 {
                 event = event
                     .int("ul_bytes", stats.upload_bytes)
                     .float("ul_ms", ns_to_ms(stats.upload_ns))
                     .float("ul_mbps", mbps(stats.upload_bytes, stats.upload_ns));
+            }
+            if stats.upload_total > 0 {
+                event = event.int("ul_total_bytes", stats.upload_total);
             }
             if stats.ping_count > 0 {
                 event = event
