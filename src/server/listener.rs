@@ -208,6 +208,8 @@ fn bind_listener(addr: SocketAddr, ipv6_only: bool) -> io::Result<TcpListener> {
         socket.set_only_v6(ipv6_only)?;
     }
     socket.bind(&addr.into())?;
-    socket.listen(128)?;
+    // With too few places, Linux falls back to SYN cookies when many clients connect at once. The
+    // connections of Windows clients are then too slow for a measurement.
+    socket.listen(1024)?;
     Ok(socket.into())
 }

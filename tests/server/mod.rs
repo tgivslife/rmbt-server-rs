@@ -408,6 +408,23 @@ fn one_address_cannot_hold_all_workers() {
     }
 }
 
+/// They wait in the system, as nobody accepts them here.
+#[test]
+fn many_can_connect_at_the_same_moment() {
+    let config = Config {
+        check_token: false,
+        ..workers(1)
+    };
+    let any = ["127.0.0.1:0".parse().unwrap()];
+    let server = Server::new(config, &any, &[], None).unwrap();
+    let addr = server.listeners.tcp[0].local_addr().unwrap();
+    // Windows has 200 places at most.
+    let clients: Vec<_> = (0..150)
+        .map_while(|_| TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok())
+        .collect();
+    assert_eq!(clients.len(), 150);
+}
+
 /// They cannot send their token before a worker takes them, so they must not count like those that
 /// have a worker and stay silent.
 #[test]
