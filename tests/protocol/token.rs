@@ -77,6 +77,25 @@ fn ip_token_v1_only_or_broken_v2_is_not_matching_ip() {
 }
 
 #[test]
+fn ip_token_with_a_changed_v2_signature_is_not_matching_ip() {
+    let ip: IpAddr = "62.1.2.3".parse().unwrap();
+    let (now, keys) = (now_secs(), two_keys());
+    let v1 = make_v1("control-a-secret", UUID, now);
+    let matching_ip = |v2: &[u8]| {
+        let token = format!("{v1}_#v2#{}", B64.encode(v2));
+        check_ip_token(&token, &keys, 1, ip).unwrap().matching_ip
+    };
+    let v2 = B64.decode(v2_bare("control-a-secret", ip, now as u32));
+    let mut v2 = v2.unwrap();
+    assert!(matching_ip(&v2));
+    for i in 0..16 {
+        v2[i] ^= 1;
+        assert!(!matching_ip(&v2), "{i}");
+        v2[i] ^= 1;
+    }
+}
+
+#[test]
 fn ip_token_rejects_invalid_v1() {
     let ip: IpAddr = "62.1.2.3".parse().unwrap();
     let unknown = make_test_token("unknown-secret", UUID, now_secs(), ip);

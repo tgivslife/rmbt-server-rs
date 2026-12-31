@@ -158,31 +158,18 @@ fn validate_v2(
     let time_u32 = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     debug!("[conn {conn_id}] v2 token: time={time_u32:08x}");
 
-    let ip16 = mapped_ipv6(source_ip);
-
     // The time HMAC identifies the key (keyed, so no cross-key collisions in practice);
     // the IP HMAC then binds the connecting address.
-    let mut matched_label: Option<String> = None;
-    let mut ip_mismatch = false;
-    for key in keys {
-        match match_v2(&bytes, key, &ip16, conn_id) {
-            V2Match::TimeMismatch => continue,
-            V2Match::IpMismatch => ip_mismatch = true,
-            V2Match::Ok => matched_label = Some(key.label.clone()),
-        }
-        break;
-    }
-
-    let Some(label) = matched_label else {
-        if ip_mismatch {
-            // Without the address: that is logged for the connection, in full only if wanted.
-            info!("[conn {conn_id}] v2 token rejected: source IP does not match token");
-            return Err(Rejected::InvalidIp);
-        }
+    let Some(key) = keys.iter().find(|key| time_matches(&bytes, key, conn_id)) else {
         info!("[conn {conn_id}] v2 token rejected: HMAC mismatch");
         return Err(Rejected::InvalidHmac);
     };
-
+    if !ip_matches(&bytes, key, source_ip, conn_id) {
+        // Without the address: that is logged for the connection, in full only if wanted.
+        info!("[conn {conn_id}] v2 token rejected: source IP does not match token");
+        return Err(Rejected::InvalidIp);
+    }
+    let label = key.label.clone();
     info!("[conn {conn_id}] v2 token HMAC+IP accepted by key '{label}'");
 
     // The 32-bit time field has a periodicity of 2^32 s; reconstruct the absolute
@@ -214,39 +201,24 @@ fn decode_v2(raw: &str, conn_id: usize) -> Option<[u8; 16]> {
     bytes
 }
 
-/// Outcome of checking a decoded v2 token against one key.
-enum V2Match {
-    /// The time HMAC does not match: the token was not issued with this key.
-    TimeMismatch,
-    /// Issued with this key, but for a different source IP.
-    IpMismatch,
-    Ok,
+/// Whether the token was issued with this key.
+fn time_matches(bytes: &[u8; 16], key: &SecretKey, conn_id: usize) -> bool {
+    let matches = signature::sha256_starts_with(key, &[&bytes[..4]], &bytes[4..12]);
+    let result = if matches { "matches" } else { "no match" };
+    debug!(
+        "[conn {conn_id}] v2 key '{}': time HMAC {result}",
+        key.label
+    );
+    matches
 }
 
-fn match_v2(bytes: &[u8; 16], key: &SecretKey, ip16: &[u8; 16], conn_id: usize) -> V2Match {
-    let (time_bytes, packet_hash, ip_hash) = (&bytes[0..4], &bytes[4..12], &bytes[12..16]);
-    if !signature::sha256_starts_with(key, &[time_bytes], packet_hash) {
-        debug!(
-            "[conn {}] v2 key '{}': time HMAC no match",
-            conn_id, key.label
-        );
-        return V2Match::TimeMismatch;
-    }
-    debug!(
-        "[conn {}] v2 key '{}': time HMAC matches",
-        conn_id, key.label
-    );
-
-    if signature::sha256_starts_with(key, &[time_bytes, ip16], ip_hash) {
-        debug!("[conn {}] v2 key '{}': ip HMAC matches", conn_id, key.label);
-        V2Match::Ok
-    } else {
-        debug!(
-            "[conn {}] v2 key '{}': ip HMAC MISMATCH",
-            conn_id, key.label
-        );
-        V2Match::IpMismatch
-    }
+/// Whether the token was issued for this address.
+fn ip_matches(bytes: &[u8; 16], key: &SecretKey, source_ip: IpAddr, conn_id: usize) -> bool {
+    let signed = [&bytes[..4], &mapped_ipv6(source_ip)];
+    let matches = signature::sha256_starts_with(key, &signed, &bytes[12..]);
+    let result = if matches { "matches" } else { "MISMATCH" };
+    debug!("[conn {conn_id}] v2 key '{}': ip HMAC {result}", key.label);
+    matches
 }
 
 // ── /ip check: v1 identifies the key, v2 tells whether the IP matches ──────────
@@ -283,10 +255,7 @@ pub fn check_ip_token<'k>(
     let matching_ip = v2
         .and_then(|raw| decode_v2(raw, conn_id))
         .is_some_and(|bytes| {
-            matches!(
-                match_v2(&bytes, key, &mapped_ipv6(source_ip), conn_id),
-                V2Match::Ok
-            )
+            time_matches(&bytes, key, conn_id) && ip_matches(&bytes, key, source_ip, conn_id)
         });
     info!(
         "[conn {}] ip check token accepted by key '{}'; matching_ip={}",
