@@ -1,5 +1,5 @@
-# For each version tag, such as v1.0.0: programs for Linux and Windows on the releases page, and an
-# image on Docker Hub. Started by hand for a branch, it only builds them. Docker Hub needs two secrets
+# For each version tag, such as v1.0.0: programs for Linux and Windows on the releases page, and two
+# images on Docker Hub. Started by hand for a branch, it only builds them. Docker Hub needs two secrets
 # in the settings of the repository: DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.
 name: Release
 
@@ -90,16 +90,25 @@ jobs:
         env:
           USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Build the image
-        run: docker build --build-arg VERSION="$RMBT_SERVER_VERSION" -t "$IMAGE" .
-      - name: Start it
-        run: docker run --rm "$IMAGE" --version
+      # The second one has the same server and little else.
+      - name: Build the images
+        run: |
+          docker build --build-arg VERSION="$RMBT_SERVER_VERSION" -t "$IMAGE" .
+          docker build --build-arg VERSION="$RMBT_SERVER_VERSION" \
+            --build-arg BASE=gcr.io/distroless/cc-debian13 -t "$IMAGE:distroless" .
+      - name: Start them
+        run: |
+          docker run --rm "$IMAGE" --version
+          docker run --rm "$IMAGE:distroless" --version
       - name: Publish
         if: github.ref_type == 'tag'
         run: |
           docker tag "$IMAGE" "$IMAGE:$GITHUB_REF_NAME"
+          docker tag "$IMAGE:distroless" "$IMAGE:$GITHUB_REF_NAME-distroless"
           docker push "$IMAGE:$GITHUB_REF_NAME"
+          docker push "$IMAGE:$GITHUB_REF_NAME-distroless"
           docker push "$IMAGE:latest"
+          docker push "$IMAGE:distroless"
 
   # Only if everything could be built.
   release:

@@ -1,4 +1,7 @@
 # docker build -t rmbt-server .
+# A smaller one, without a shell: --build-arg BASE=gcr.io/distroless/cc-debian13
+ARG BASE=debian:trixie-slim
+
 FROM rust:1-slim-trixie AS build
 WORKDIR /src
 COPY . .
@@ -7,7 +10,7 @@ ARG VERSION=
 RUN RMBT_SERVER_VERSION="$VERSION" cargo build --locked --release \
     && bash packaging/licenses.sh "$(rustc --print host-tuple)" /licenses
 
-FROM debian:trixie-slim
+FROM $BASE
 LABEL org.opencontainers.image.source=https://github.com/tgivslife/rmbt-server-rs \
       org.opencontainers.image.licenses=Apache-2.0
 COPY --from=build /src/target/release/rmbt-server /usr/local/bin/

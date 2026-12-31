@@ -75,7 +75,8 @@ change.
 ## Docker
 
 The image is [stsdockerhub/rmbt-server](https://hub.docker.com/r/stsdockerhub/rmbt-server) on Docker
-Hub. Its tags are the versions, such as `v0.1.6`, and `latest`. To try it:
+Hub. Its tags are the versions, such as `v0.1.6`, and `latest`. They are based on Debian; there is also a
+smaller image, see below. To try it:
 
 ```sh
 docker run --rm -p 8080:8080 stsdockerhub/rmbt-server -l 8080 --no-token-check -log info
@@ -97,9 +98,13 @@ docker run -d --name rmbt-server --network host --ulimit nofile=65536 \
   only 1,024. With more connections than that, new clients may not get through.
 - **Not root:** the server runs as user 10001. This user has to be able to read the files, and cannot
   open ports below 1024 with `--network host`.
-- **Your own image:** `docker build -t rmbt-server .`
-- **Licenses:** they are in `/usr/share/doc` in the image. It is based on Debian, which has the
-  [source](https://sources.debian.org) of its packages.
+- **Smaller image:** the tag of a version with `-distroless` at the end, or `distroless` for the newest one.
+  It has the same server but no shell, takes about 35 instead of 86 MB, and gives security scanners less to
+  report.
+- **Your own image:** `docker build -t rmbt-server .`, for the smaller one with
+  `--build-arg BASE=gcr.io/distroless/cc-debian13`.
+- **Licenses:** they are in `/usr/share/doc` in the image. The other packages in both images are from Debian,
+  which has their [source](https://sources.debian.org).
 
 ## Kubernetes
 
