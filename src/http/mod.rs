@@ -101,7 +101,7 @@ pub struct Response {
     connection: String,
     /// All other header lines.
     headers: String,
-    /// `None` if another protocol follows instead.
+    /// `None` if there is none: another protocol follows, or only the head was requested.
     body: Option<String>,
 }
 
@@ -152,6 +152,12 @@ impl Response {
     pub fn body(mut self, content_type: &str, body: String) -> Self {
         self.body = Some(body);
         self.header("Content-Type", content_type)
+    }
+
+    /// The answer to a `HEAD` request: it says how long the body is, but leaves it out.
+    pub fn without_body(mut self) -> Self {
+        let length = self.body.take().unwrap_or_default().len();
+        self.header("Content-Length", &length.to_string())
     }
 
     /// The number of the status, for the log.

@@ -36,12 +36,22 @@ fn get_is_answered_with_the_version() {
     assert_eq!(served.unwrap(), "GET /version -> 200");
 }
 
+/// Monitoring tools ask this way.
+#[test]
+fn head_gets_the_same_without_the_body() {
+    let rest = "/version HTTP/1.1\r\nOrigin: https://example.com\r\n\r\n";
+    let (get, _) = serve(&format!("GET {rest}"), true, &[]);
+    let (head, served) = serve(&format!("HEAD {rest}"), true, &[]);
+    assert_eq!(head + &body(), get);
+    assert_eq!(served.unwrap(), "HEAD /version -> 200");
+}
+
 #[test]
 fn other_methods_are_refused() {
     let (response, served) = serve("DELETE /version HTTP/1.1\r\n\r\n", false, &[]);
     assert_eq!(
         response,
-        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: GET\r\nContent-Length: 0\r\n\r\n"
+        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\n\r\n"
     );
     assert_eq!(served.unwrap(), "DELETE /version -> 405");
 }
@@ -60,6 +70,6 @@ fn browsers_may_call_it_from_another_site() {
     let request = "POST /version HTTP/1.1\r\nOrigin: https://example.com\r\n\r\n";
     let (response, _) = serve(request, false, &[]);
     let head = "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\
-                Access-Control-Allow-Origin: *\r\nAllow: GET\r\n";
+                Access-Control-Allow-Origin: *\r\nAllow: GET, HEAD\r\n";
     assert!(response.starts_with(head), "{response}");
 }

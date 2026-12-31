@@ -27,10 +27,11 @@ fn version() -> String {
 pub fn handle(client: &mut Transport, request: &Request, add_hsts: bool) -> io::Result<String> {
     let method = request.method();
     // Browsers may call it cross-origin; a plain GET needs no preflight.
-    let response = if method == "GET" {
-        Response::cross_origin(request, "200 OK").body("application/json", body())
-    } else {
-        Response::cross_origin(request, "405 Method Not Allowed").header("Allow", "GET")
+    let answer = Response::cross_origin(request, "200 OK").body("application/json", body());
+    let response = match method {
+        "GET" => answer,
+        "HEAD" => answer.without_body(),
+        _ => Response::cross_origin(request, "405 Method Not Allowed").header("Allow", "GET, HEAD"),
     };
     response.send(client, add_hsts)?;
     let method = cut_long_words(method);

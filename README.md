@@ -263,6 +263,8 @@ or `stop_grace_period: 15s` in Compose.
 {"version":"v0.0.0-dev(main)"}
 ```
 
+`HEAD /version` gets the same without the content. Some monitoring tools ask this way.
+
 Clients of a measurement see another number: the server always greets them with `RMBTv1.10.1`, the
 version of the original whose protocol it has. RTR's web client uses large chunks only with a server of
 version 1, and measures too little on fast lines otherwise. Clients send this number to the control
@@ -364,6 +366,7 @@ and the tokens in
 - On Linux it raises its limit for [open files](#run-it) by itself.
 - A client that speaks TLS on the port without TLS is refused at once, instead of holding a worker for 30
   seconds.
+- `/version` also answers `HEAD` requests.
 - WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end
   from a broken connection.
 - Downloads with small chunks are faster, as many chunks are sent at once.
