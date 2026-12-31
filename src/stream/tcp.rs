@@ -1,5 +1,6 @@
 //! A TCP connection that another thread can end.
 
+use socket2::SockRef;
 use std::io::{self, ErrorKind, IoSlice, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -53,6 +54,12 @@ impl From<TcpStream> for Tcp {
 impl Tcp {
     pub fn socket(&self) -> &TcpStream {
         &self.0.socket
+    }
+
+    /// When the connection closes, drop what the client has not received, with a reset. Windows
+    /// ignores this if the connection was ended before.
+    pub fn drop_unsent(&self) {
+        let _ = SockRef::from(self.socket()).set_linger(Some(Duration::ZERO));
     }
 
     pub fn handle(&self) -> TcpHandle {

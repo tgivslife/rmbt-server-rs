@@ -39,6 +39,11 @@ pub(super) fn serve(conn: &ConnInfo, tcp: Tcp, shared: &Shared, login: Counted) 
     tcp.set_time_limit(Some(shared.config.login_limit));
     let mut outcome = Outcome::default();
     let end = catch_panic(conn.id, || session(conn, &tcp, shared, login, &mut outcome));
+    if end == "timeout" {
+        // Otherwise the system keeps up to 4 MB for minutes, even if the client is gone. Not when
+        // only the goodbye took too long: it may have to be sent again.
+        tcp.drop_unsent();
+    }
     drop(tcp); // closes the connection
 
     let Outcome { greeting, stats } = &outcome;

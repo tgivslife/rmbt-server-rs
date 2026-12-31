@@ -361,6 +361,42 @@ fn a_silent_client_is_ended() {
     assert_eq!(server.ends(1), ["timeout"]);
 }
 
+/// Not on Windows, which ignores the wish for a reset once the connection was ended.
+#[cfg(not(windows))]
+#[test]
+fn a_timeout_drops_unsent_data() {
+    let server = Running::start(&Config {
+        measurement_limit: Duration::from_secs(1),
+        ..workers(1)
+    });
+    let mut c = log_in(Client::connect(connect(server.tcp), false), 0);
+    c.send("GETTIME 5 4194304");
+    assert_eq!(server.ends(1), ["timeout"]);
+    let Client::Raw(mut c) = c else {
+        unreachable!()
+    };
+    let end = std::io::copy(&mut c, &mut std::io::sink());
+    assert_eq!(end.unwrap_err().kind(), ErrorKind::ConnectionReset);
+}
+
+/// The goodbye has a time limit too, but still has to arrive after it. This client reads nothing
+/// before the server has closed the connection. Windows would not take that much from the server.
+#[cfg(not(windows))]
+#[test]
+fn a_late_client_still_gets_the_goodbye() {
+    let server = Running::start(&workers(1));
+    let mut c = log_in(Client::connect(connect(server.tcp), true), 0);
+    for line in ["GETCHUNKS 100 4096", "OK", "QUIT"] {
+        c.send(line);
+    }
+    assert_eq!(server.ends(1), ["quit"]);
+    let Client::WebSocket(mut c) = c else {
+        unreachable!()
+    };
+    let mut goodbye = iter::repeat_with(|| c.read().unwrap()).skip_while(|m| !m.is_close());
+    assert!(goodbye.next().is_some());
+}
+
 // ── Limits for one address ──────────────────────────────────────────────────────
 
 /// Ask for the version, from an address of this machine. `None` if the connection is refused.
