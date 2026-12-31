@@ -13,6 +13,9 @@ use std::io::{self, Read, Write};
 use crate::config::constants::HSTS_HEADER;
 use crate::logger::cut_long_words;
 
+/// The first byte of a TLS connection. No HTTP request starts with it.
+const TLS_HANDSHAKE: u8 = 0x16;
+
 /// How long the head of a request may be.
 const MAX_HEAD: usize = 8192;
 
@@ -21,7 +24,7 @@ pub struct Request(String);
 
 impl Request {
     /// Read up to the blank line after the headers. Byte by byte, as whatever follows belongs
-    /// to someone else.
+    /// to someone else. With TLS such a line may never come, so there the first byte is all.
     pub fn read(client: &mut impl Read) -> io::Result<Self> {
         let mut head = Vec::with_capacity(1024);
         let mut byte = [0];
@@ -34,8 +37,16 @@ impl Request {
             }
             client.read_exact(&mut byte)?;
             head.push(byte[0]);
+            if head == [TLS_HANDSHAKE] {
+                break;
+            }
         }
         Ok(Self(String::from_utf8_lossy(&head).into_owned()))
+    }
+
+    /// True if the client speaks TLS, not HTTP. Then there is nothing else in here.
+    pub fn is_tls(&self) -> bool {
+        self.0.as_bytes() == [TLS_HANDSHAKE]
     }
 
     /// The head for the log, see [`cut_long_words`].

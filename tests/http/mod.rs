@@ -57,6 +57,19 @@ fn what_follows_the_head_is_not_read() {
     assert_eq!(data, b"TOKEN x\n");
 }
 
+#[test]
+fn only_the_first_byte_of_tls_is_read() {
+    let mut data = &b"\x16\x03\x01"[..];
+    assert!(Request::read(&mut data).ok().unwrap().is_tls());
+    assert_eq!(data, b"\x03\x01");
+
+    for head in ["GET /\x16 HTTP/1.1\r\nHost: \x16\r\n\r\n", "\n\x16\n\n"] {
+        let request = request(head);
+        assert!(!request.is_tls(), "{head:?}");
+        assert_eq!(request.text(), head.trim_end(), "{head:?}");
+    }
+}
+
 /// As when somebody types a request by hand. Both ways can be mixed.
 #[test]
 fn lines_may_end_with_a_line_feed_alone() {

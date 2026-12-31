@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use log::debug;
 use sha1::{Digest, Sha1};
-use std::io;
+use std::io::{self, Read};
 
 use super::{Request, Response, ip, version};
 use crate::config::SecretKey;
@@ -43,6 +43,13 @@ pub fn detect_and_upgrade(
 ) -> io::Result<Upgrade> {
     let request = Request::read(&mut transport)?;
 
+    if request.is_tls() {
+        // The client cannot read it, but its error then points to TLS and not to the network.
+        let response = Response::new("400 Bad Request");
+        let reason = "this is TLS, not HTTP";
+        skip_tls_message(&mut transport);
+        return Err(refuse(transport, &request, add_hsts, &response, reason));
+    }
     if request.is_for("/ip") {
         let summary = ip::handle(&mut transport, &request, add_hsts, keys, conn)?;
         transport.close();
@@ -86,6 +93,16 @@ pub fn detect_and_upgrade(
             let reason = "no recognized Upgrade header (need 'websocket' or 'rmbt')";
             Err(refuse(transport, &request, add_hsts, &response, reason))
         }
+    }
+}
+
+/// Read the rest of the first TLS message. With unread data, the end of the connection would be a
+/// reset, and Windows clients would lose the answer.
+fn skip_tls_message(transport: &mut Transport) {
+    let mut header = [0; 4]; // version and length
+    if transport.read_exact(&mut header).is_ok() {
+        let length = u16::from_be_bytes([header[2], header[3]]);
+        let _ = io::copy(&mut transport.take(length.into()), &mut io::sink());
     }
 }
 

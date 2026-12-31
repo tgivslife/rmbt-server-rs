@@ -357,6 +357,8 @@ and the tokens in
 - One address can only have a [limited number](#limits) of connections without a login.
 - SIGTERM works like Ctrl+C, and open connections can finish.
 - On Linux it raises its limit for [open files](#run-it) by itself.
+- A client that speaks TLS on the port without TLS is refused at once, instead of holding a worker for 30
+  seconds.
 - WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end
   from a broken connection.
 - Downloads with small chunks are faster, as many chunks are sent at once.

@@ -354,6 +354,27 @@ fn a_server_out_of_open_files_goes_on_later() {
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
 }
 
+/// The only worker is free again at once. The client gets the answer even if it reads it later, and a
+/// regular end: after a reset, Windows would have thrown the answer away.
+#[test]
+fn a_tls_client_on_the_plain_port_is_refused_at_once() {
+    let mut p = Program::start(&["-t", "1"]);
+    let mut tls = connect(p.tcp);
+    let mut hello = [0; 1900];
+    hello[..3].copy_from_slice(b"\x16\x03\x01");
+    hello[3..5].copy_from_slice(&1895_u16.to_be_bytes());
+    tls.write_all(&hello).unwrap();
+    assert!(request(p.tcp, GET_VERSION).starts_with("HTTP/1.1 200 "));
+    assert!(p.logged("[conn 1] upgrade failed: this is TLS, not HTTP"));
+
+    let mut answer = String::new();
+    tls.read_to_string(&mut answer).unwrap();
+    assert!(
+        answer.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{answer}"
+    );
+}
+
 #[test]
 fn a_full_queue_refuses_connections() {
     let mut p = Program::start(&["-t", "1", "-log", "info"]);
