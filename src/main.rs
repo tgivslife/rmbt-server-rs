@@ -62,6 +62,9 @@ fn run() -> anyhow::Result<()> {
         rmbt_server::config::constants::GREETING.trim()
     );
 
+    #[cfg(target_os = "linux")]
+    rmbt_server::open_files::raise_limit(&config);
+
     // Set up the optional UDP syslog event sink for structured per-connection logging.
     let sink = match config.syslog_target {
         Some(target) => {

@@ -66,8 +66,10 @@ change.
   `sudo setcap cap_net_bind_service=+ep target/release/rmbt-server`, again after each build.
 - **No proxy in front:** the server has to see the address of the client itself, for v2 tokens and
   for `/ip`.
-- **Open files:** each connection needs one, and with the default settings there can be 1,800
-  connections. Many Linux systems allow only 1,024 (`ulimit -n`). When they run out, new clients wait.
+- **Open files:** on Linux each connection needs one, and with the default settings there can be 1,800
+  connections. The server raises its limit by itself, as far as the system allows (`ulimit -Hn`). If that
+  is not enough, the log has a warning: raise the hard limit, or use fewer workers (`-t`). When the files
+  run out, new clients wait.
 
 ## Docker
 
@@ -353,6 +355,7 @@ and the tokens in
   the workers.
 - One address can only have a [limited number](#limits) of connections without a login.
 - SIGTERM works like Ctrl+C, and open connections can finish.
+- On Linux it raises its limit for [open files](#run-it) by itself.
 - WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end
   from a broken connection.
 - Downloads with small chunks are faster, as many chunks are sent at once.

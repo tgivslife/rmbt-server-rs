@@ -80,10 +80,11 @@ impl Program {
         Self::start_as(command, extra)
     }
 
-    /// The same, but it can have no more than `limit` files and connections open.
+    /// The same, but with a limit for open files and connections, such as `-n 20`. With `-S`, the
+    /// program itself may raise it.
     #[cfg(unix)]
-    pub fn start_with_open_files(limit: u32, extra: &[&str]) -> Self {
-        let limited = format!("ulimit -n {limit} && exec \"$0\" \"$@\"");
+    pub fn start_with_open_files(limit: &str, extra: &[&str]) -> Self {
+        let limited = format!("ulimit {limit} && exec \"$0\" \"$@\"");
         let command = || {
             let mut shell = Command::new("sh");
             shell.args(["-c", &limited, PROGRAM]);
@@ -184,6 +185,17 @@ impl Program {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
         let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
         peak.unwrap().trim_end_matches("kB").trim().parse().unwrap()
+    }
+
+    /// How many files it may have open now, and how far it may raise that.
+    #[cfg(target_os = "linux")]
+    pub fn open_files(&self) -> (u64, u64) {
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", self.child.id())).unwrap();
+        let line = limits
+            .lines()
+            .find_map(|l| l.strip_prefix("Max open files"));
+        let mut numbers = line.unwrap().split_whitespace().map(|n| n.parse().unwrap());
+        (numbers.next().unwrap(), numbers.next().unwrap())
     }
 
     /// Wait for the program to end.

@@ -77,6 +77,10 @@ fastrand = "2"
 # Ergonomic error propagation.
 anyhow = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Raising the limit for open files.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # Ending a connection while a thread waits on it.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }

@@ -666,6 +666,7 @@ dependencies = [
  "fastrand",
  "hmac",
  "jiff",
+ "libc",
  "log",
  "mio",
  "rcgen",

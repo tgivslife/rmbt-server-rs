@@ -307,11 +307,40 @@ fn a_free_worker_takes_the_next_connection() {
     }
 }
 
+/// Many systems start programs with a low limit that they may raise themselves.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_limit_for_open_files_is_raised() {
+    let mut p = Program::start_with_open_files("-S -n 40", &[]);
+    let (now, highest) = p.open_files();
+    assert_eq!(now, highest);
+    assert!(now > 40);
+    assert!(!p.log().iter().any(|line| line.contains("open files")));
+}
+
+/// 4 workers, 32 places in the queue and 20 for everything else.
+#[cfg(target_os = "linux")]
+#[test]
+fn too_low_a_limit_for_open_files_is_only_a_warning() {
+    let warnings = |limit| {
+        let mut p = Program::start_with_open_files(limit, &[]);
+        assert!(request(p.tcp, GET_VERSION).starts_with("HTTP/1.1 200 "));
+        let lines = p.log().iter().filter(|line| line.contains("open files"));
+        lines.cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(warnings("-n 56"), [""; 0]);
+    let [warning] = &warnings("-n 55")[..] else {
+        panic!("not one warning")
+    };
+    let text = "[WARN ] only 55 open files are allowed, but up to 56 are needed: ";
+    assert!(warning.contains(text), "{warning}");
+}
+
 /// Whoever is waiting by then does not need another client to come before the server notices.
 #[cfg(unix)]
 #[test]
 fn a_server_out_of_open_files_goes_on_later() {
-    let mut p = Program::start_with_open_files(20, &[]);
+    let mut p = Program::start_with_open_files("-n 20", &[]);
     let silent: Vec<_> = (0..25).map(|_| connect(p.tcp)).collect();
     let mut waiting = connect(p.tcp);
     waiting.write_all(GET_VERSION.as_bytes()).unwrap();

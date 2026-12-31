@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::address_limit::{AddressLimit, Counted};
 use super::{Shared, connection};
-use crate::config::constants::{MAX_QUEUE, QUEUE_PER_WORKER, STOP_GRACE_SECS};
+use crate::config::constants::STOP_GRACE_SECS;
 use crate::events::ConnInfo;
 use crate::logger::Sparing;
 use crate::stream::{Tcp, TcpHandle};
@@ -84,7 +84,7 @@ impl Workers {
     /// Start as many threads as configured.
     pub fn start(shared: &Arc<Shared>) -> anyhow::Result<Self> {
         let number = shared.config.num_workers;
-        let queue_length = number.saturating_mul(QUEUE_PER_WORKER).min(MAX_QUEUE);
+        let queue_length = shared.config.queue_length();
         let (jobs, queue) = mpsc::sync_channel(queue_length);
         let queue = Arc::new(Mutex::new(queue));
 

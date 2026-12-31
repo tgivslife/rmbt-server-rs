@@ -5,7 +5,10 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use constants::{LOGIN_LIMIT_SECS, MEASUREMENT_LIMIT_SECS, SOCKET_TIMEOUT_SECS, UPLOAD_LIMIT_SECS};
+use constants::{
+    LOGIN_LIMIT_SECS, MAX_QUEUE, MEASUREMENT_LIMIT_SECS, QUEUE_PER_WORKER, SOCKET_TIMEOUT_SECS,
+    UPLOAD_LIMIT_SECS,
+};
 
 pub mod constants;
 pub mod parser;
@@ -81,6 +84,15 @@ pub struct Config {
     /// everything past /48 for IPv6 dropped).
     /// Off by default to avoid storing personal data; affects both local logs and events.
     pub log_full_ip: bool,
+}
+
+impl Config {
+    /// How many connections may wait for a free worker.
+    pub fn queue_length(&self) -> usize {
+        self.num_workers
+            .saturating_mul(QUEUE_PER_WORKER)
+            .min(MAX_QUEUE)
+    }
 }
 
 impl Default for Config {

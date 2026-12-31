@@ -28,3 +28,14 @@ fn the_time_limits_without_options() {
     ];
     assert_eq!(limits, [30, 60, 300, 30].map(Duration::from_secs));
 }
+
+#[test]
+fn the_queue_grows_with_the_workers_up_to_a_limit() {
+    for (num_workers, length) in [(1, 8), (200, 1600), (1000, 4096), (usize::MAX, 4096)] {
+        let config = Config {
+            num_workers,
+            ..Config::default()
+        };
+        assert_eq!(config.queue_length(), length);
+    }
+}

@@ -2,6 +2,8 @@ pub mod config;
 pub mod events;
 pub mod http;
 pub mod logger;
+#[cfg(target_os = "linux")]
+pub mod open_files;
 pub mod protocol;
 pub mod server;
 pub mod signature;
