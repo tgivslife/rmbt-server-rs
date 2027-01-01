@@ -255,15 +255,11 @@ fn parse_uuid(s: &str) -> Option<[u8; 16]> {
     if b.len() != 36 || [8, 13, 18, 23].iter().any(|&i| b[i] != b'-') {
         return None;
     }
-    let hex: Vec<u8> = b.iter().copied().filter(|&c| c != b'-').collect();
-    if hex.len() != 32 || !hex.iter().all(u8::is_ascii_hexdigit) {
+    let hex: String = s.chars().filter(char::is_ascii_hexdigit).collect();
+    if hex.len() != 32 {
         return None;
     }
-    let mut out = [0u8; 16];
-    for (i, pair) in hex.chunks(2).enumerate() {
-        out[i] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(out)
+    u128::from_str_radix(&hex, 16).ok().map(u128::to_be_bytes)
 }
 
 /// NAT classification, identical to the control server's

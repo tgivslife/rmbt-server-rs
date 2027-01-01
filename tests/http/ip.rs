@@ -277,13 +277,13 @@ fn parses_uuid() {
         refused("f71d53f4c67c4b99b319979f714cd408"),
         ("403 Forbidden", "invalid token: malformed".into())
     );
-    assert_eq!(
-        refused("+71d53f4-c67c-4b99-b319-979f714cd408"),
-        (
-            "403 Forbidden",
-            "invalid token: malformed open test UUID".into()
-        )
-    );
+    for uuid in [
+        "+71d53f4-c67c-4b99-b319-979f714cd408",
+        "f71d53f4c-67c-4b99-b319-979f714cd408",
+    ] {
+        let reason = "invalid token: malformed open test UUID".to_string();
+        assert_eq!(refused(uuid), ("403 Forbidden", reason), "{uuid}");
+    }
 }
 
 #[test]
