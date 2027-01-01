@@ -76,7 +76,7 @@ change.
 ## Docker
 
 The image is [stsdockerhub/rmbt-server](https://hub.docker.com/r/stsdockerhub/rmbt-server) on Docker
-Hub. Its tags are the versions, such as `v0.2.0`, and `latest`. They are based on Debian; there is also a
+Hub. Its tags are the versions, such as `v0.3.0`, and `latest`. They are based on Debian; there is also a
 smaller image, see below. To try it:
 
 ```sh
@@ -88,7 +88,7 @@ For measurements, on Linux and with key file and certificate in `/srv/rmbt-serve
 ```sh
 docker run -d --name rmbt-server --network host \
   --stop-timeout 15 --restart unless-stopped \
-  -v /srv/rmbt-server:/etc/rmbt-server:ro stsdockerhub/rmbt-server:v0.2.0 \
+  -v /srv/rmbt-server:/etc/rmbt-server:ro stsdockerhub/rmbt-server:v0.3.0 \
   -L '[::]:8443' -c fullchain.pem -k privkey.pem -S secret.key -log info
 ```
 
