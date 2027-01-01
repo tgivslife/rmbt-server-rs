@@ -905,20 +905,23 @@ fn the_websocket_library_keeps_to_the_log_level() {
 #[test]
 fn a_refused_request_is_in_the_debug_log() {
     let mut p = Program::start(&["-log", "debug"]);
-    for (sent, reason) in [
-        ("HEAD / HTTP/1.1", "expected HTTP GET"),
+    for (id, sent, reason) in [
+        (1, "HEAD / HTTP/1.1", "expected HTTP GET"),
         (
+            2,
             "GET / HTTP/1.1",
             "no recognized Upgrade header (need 'websocket' or 'rmbt')",
         ),
         (
+            3,
             r"GET / HTTP/1.1\r\nUpgrade: websocket",
             "missing Sec-WebSocket-Key",
         ),
     ] {
         request(p.tcp, &format!("{}\r\n\r\n", sent.replace(r"\r\n", "\r\n")));
-        assert!(p.logged(&format!("{reason}; request: {sent}")), "{sent}");
-        assert!(p.logged(&format!("upgrade failed: {reason}")), "{sent}");
+        assert!(p.logged(&format!("[conn {id}] request: {sent}")), "{sent}");
+        let failed = format!("[conn {id}] upgrade failed: {reason}");
+        assert!(p.logged(&failed), "{sent}");
     }
 }
 
@@ -932,7 +935,7 @@ fn clients_cannot_forge_the_log() {
         ),
         (
             "A\nforged / HTTP/1.1\r\n\r\n".to_string(),
-            r"expected HTTP GET; request: A\nforged / HTTP/1.1",
+            r"[conn 2] request: A\nforged / HTTP/1.1",
         ),
         (
             format!("{UPGRADE}a\rforged\x1b[2K\n"),

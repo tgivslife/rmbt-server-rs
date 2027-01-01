@@ -157,12 +157,12 @@ impl Port {
                         error!("set_nonblocking(false) failed for {client}: {e}");
                         continue;
                     }
+                    *last_id += 1;
                     debug!(
-                        "accepted {} connection from {client}, port {}",
+                        "[conn {last_id}] accepted {} connection from {client}, port {}",
                         if self.tls { "TLS" } else { "TCP" },
                         addr.port()
                     );
-                    *last_id += 1;
                     let conn = ConnInfo {
                         id: *last_id,
                         ip: addr.ip(),

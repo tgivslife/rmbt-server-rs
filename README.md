@@ -64,8 +64,8 @@ change.
   not start. Times are in the time zone of the system, in a container usually UTC, and end with the
   difference from UTC, such as `+02:00`. The last line of a connection has the reason why it ended,
   such as `(quit)`, see [Events](#events).
-- **Ports below 1024** need a permission on Linux:
-  `sudo setcap cap_net_bind_service=+ep target/release/rmbt-server`, again after each build.
+- **Ports below 1024** need a permission on Linux: `sudo setcap cap_net_bind_service=+ep rmbt-server`,
+  with the path of your program, again for each new version.
 - **No proxy in front:** the server has to see the address of the client itself, for v2 tokens and
   for `/ip`.
 - **Open files:** on Linux each connection needs one, and with the default settings there can be 1,800
@@ -347,8 +347,8 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-GitHub then tests and builds the program, puts it on the releases page and the image on Docker Hub, see
-[release.yml](.github/workflows/release.yml).
+GitHub then tests and builds the program, puts it on the releases page and both images on Docker Hub,
+see [release.yml](.github/workflows/release.yml).
 
 All tests are in `tests/`, in the same folders as the code in `src/` that they test. List a new file in
 `tests/main.rs` or in the `mod.rs` of its folder, otherwise it does not run.

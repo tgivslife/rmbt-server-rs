@@ -42,13 +42,14 @@ pub fn detect_and_upgrade(
     conn: &ConnInfo,
 ) -> io::Result<Upgrade> {
     let request = Request::read(&mut transport)?;
+    debug!("[conn {}] request: {}", conn.id, request.text());
 
     if request.is_tls() {
         // The client cannot read it, but its error then points to TLS and not to the network.
         let response = Response::new("400 Bad Request");
         let reason = "this is TLS, not HTTP";
         skip_tls_message(&mut transport);
-        return Err(refuse(transport, &request, add_hsts, &response, reason));
+        return Err(refuse(transport, add_hsts, &response, reason));
     }
     if request.is_for("/ip") {
         let summary = ip::handle(&mut transport, &request, add_hsts, keys, conn)?;
@@ -64,7 +65,7 @@ pub fn detect_and_upgrade(
     if request.method() != "GET" {
         let response = Response::new("405 Method Not Allowed");
         let reason = "expected HTTP GET";
-        return Err(refuse(transport, &request, add_hsts, &response, reason));
+        return Err(refuse(transport, add_hsts, &response, reason));
     }
 
     // A list, with what the client likes best first. A version may follow a protocol's name.
@@ -91,7 +92,7 @@ pub fn detect_and_upgrade(
                 .connection_header("Upgrade", "RMBT, websocket")
                 .body("text/plain", format!("RMBT measurement server - {version}"));
             let reason = "no recognized Upgrade header (need 'websocket' or 'rmbt')";
-            Err(refuse(transport, &request, add_hsts, &response, reason))
+            Err(refuse(transport, add_hsts, &response, reason))
         }
     }
 }
@@ -109,12 +110,10 @@ fn skip_tls_message(transport: &mut Transport) {
 /// Answer a request that cannot be upgraded, and end the connection. Returns `reason` as an error.
 fn refuse(
     mut transport: Transport,
-    request: &Request,
     add_hsts: bool,
     response: &Response,
     reason: &str,
 ) -> io::Error {
-    debug!("{reason}; request: {}", request.text());
     let _ = response.send(&mut transport, add_hsts);
     transport.close();
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -135,7 +134,7 @@ fn websocket_handshake(
         let response = Response::new("400 Bad Request")
             .body("text/plain", "Sec-WebSocket-Key is missing".to_string());
         let reason = "missing Sec-WebSocket-Key";
-        return Err(refuse(transport, request, add_hsts, &response, reason));
+        return Err(refuse(transport, add_hsts, &response, reason));
     };
 
     // Compute Sec-WebSocket-Accept = base64(SHA1(key + WS_GUID)).
