@@ -171,6 +171,16 @@ fn startup_reports_version_and_listeners() {
 }
 
 #[test]
+fn refused_names_the_reason() {
+    let e = receive(|s| conn(7, "c", true, s).report_refused("busy"));
+    assert_eq!((e.pri.as_str(), e.msgid.as_str()), ("<133>1", "refused"));
+    assert_eq!(
+        e.body,
+        r#"{"event":"refused","conn":7,"client":"c","tls":true,"reason":"busy"}"#
+    );
+}
+
+#[test]
 fn auth_names_the_key_or_the_reason() {
     let accepted = AuthResult::Accepted { label: "prod" };
     let ok = receive(|s| conn(1, "c", false, s).report_auth("u", "v2", accepted));

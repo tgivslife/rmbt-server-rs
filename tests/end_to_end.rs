@@ -377,7 +377,8 @@ fn a_tls_client_on_the_plain_port_is_refused_at_once() {
 
 #[test]
 fn a_full_queue_refuses_connections() {
-    let mut p = Program::start(&["-t", "1", "-log", "info"]);
+    let (_, collector) = Collector::new();
+    let mut p = Program::start(&["-t", "1", "-log", "info", "--syslog", &collector.addr()]);
     let mut first = Client::connect(connect(p.tcp), false);
     assert_eq!(first.line(), GREETING);
 
@@ -392,6 +393,10 @@ fn a_full_queue_refuses_connections() {
     assert!(p.logged(more) || p.logged(more)); // up to 10 s
     let lines = p.log().iter().filter(|line| line.contains("busy"));
     assert_eq!(lines.count(), 2);
+    // But each one has an event.
+    for id in 10..14 {
+        assert_eq!(next_refused(&collector), (id.into(), "busy".into()));
+    }
 
     // The others get their turn, in the order they came.
     drop(first);
@@ -412,14 +417,17 @@ fn an_address_with_too_many_connections_is_logged_once() {
         (logins, 2, 0, "2 have not logged in yet"),
         (&[], 4, 24, "24 are waiting for a worker"),
     ] {
-        let mut p = Program::start(extra);
+        let (_, collector) = Collector::new();
+        let mut p = Program::start(&[extra, &["--syslog", &collector.addr()]].concat());
         let mut open: Vec<_> = (0..busy).map(|_| connect(p.tcp)).collect();
         for id in 1..=busy {
             assert!(p.logged(&format!("[conn {id}] connection from")));
         }
         open.extend((0..waiting).map(|_| connect(p.tcp)));
-        for _ in 0..3 {
+        for id in (busy + waiting + 1..).take(3) {
             assert_eq!(connect(p.tcp).read(&mut [0; 1]).unwrap_or(0), 0);
+            let refused = (id.into(), "address_limit".into());
+            assert_eq!(next_refused(&collector), refused);
         }
         // Whatever the log has about them comes before this line.
         drop(open.remove(0));
@@ -430,6 +438,14 @@ fn an_address_with_too_many_connections_is_logged_once() {
         let text = format!("[WARN ] refusing connections from 127.0.0.*: {reason}");
         assert!(refusing[0].ends_with(&text), "{refusing:?}");
     }
+}
+
+/// The number and the reason of the next `refused` event.
+fn next_refused(collector: &Collector) -> (serde_json::Value, serde_json::Value) {
+    std::iter::repeat_with(|| next_event(collector))
+        .find(|(id, _)| id == "refused")
+        .map(|(_, mut event)| (event["conn"].take(), event["reason"].take()))
+        .unwrap()
 }
 
 #[test]

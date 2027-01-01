@@ -114,6 +114,7 @@ impl Workers {
     /// all or from its address.
     pub fn serve(&mut self, conn: ConnInfo, stream: TcpStream) {
         let Some(waiting) = self.waiting.count(conn.ip, &conn.client) else {
+            conn.report_refused("address_limit");
             return;
         };
         let job = Job {
@@ -123,12 +124,14 @@ impl Workers {
         };
         if let Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) =
             self.jobs.try_send(job)
-            && self.dropped.happened(Instant::now())
         {
-            warn!(
-                "[conn {}] all workers busy — dropping connection from {}",
-                job.conn.id, job.conn.client
-            );
+            job.conn.report_refused("busy");
+            if self.dropped.happened(Instant::now()) {
+                warn!(
+                    "[conn {}] all workers busy — dropping connection from {}",
+                    job.conn.id, job.conn.client
+                );
+            }
         }
     }
 
@@ -197,6 +200,7 @@ fn work(id: usize, queue: &Mutex<Receiver<Job>>, shared: &Shared, current: &Curr
         };
         drop(waiting);
         let Some(login) = shared.logins.count(conn.ip, &conn.client) else {
+            conn.report_refused("address_limit");
             continue; // which closes it
         };
         let tcp = Tcp::from(stream);

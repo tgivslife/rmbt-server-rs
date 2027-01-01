@@ -18,6 +18,7 @@
 //!
 //! Events per connection:
 //! * `connect` — a connection was accepted (anonymised client, TLS or plain);
+//! * `refused` — instead of all others, if the server is busy or the address has too many;
 //! * `auth` — token validity: accepted / rejected / not-checked, with uuid, token type
 //!   (v1/v2) and the matched secret label;
 //! * `close` — the outcome: duration plus server-measured download/upload throughput and
@@ -153,6 +154,8 @@ impl EventSink {
         };
         let socket = UdpSocket::bind((local, 0))?;
         socket.connect(target)?;
+        // If the line is full, an event gets lost, but no connection has to wait.
+        socket.set_nonblocking(true)?;
         Ok(Self {
             socket,
             hostname: hostname(),
@@ -216,6 +219,16 @@ impl ConnInfo {
     pub fn report_connect(&self) {
         self.emit(SEV_INFO, "connect", |event| {
             event.str("client", &self.client).bool("tls", self.tls)
+        });
+    }
+
+    /// The connection is closed without being served. It has no other events.
+    pub fn report_refused(&self, reason: &str) {
+        self.emit(SEV_NOTICE, "refused", |event| {
+            event
+                .str("client", &self.client)
+                .bool("tls", self.tls)
+                .str("reason", reason)
         });
     }
 

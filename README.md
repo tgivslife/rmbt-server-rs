@@ -304,6 +304,7 @@ name of the machine, or what the environment variable `HOSTNAME` says (without s
 |---|---|---|
 | `startup` | The server has started | `version`, `workers`, `tcp_listeners`, `tls_listeners` |
 | `connect` | A worker takes a connection | `conn`, `client`, `tls` |
+| `refused` | A connection is closed without being served | `conn`, `client`, `tls`, `reason` |
 | `auth` | A client has sent a token | `conn`, `client`, `uuid`, `token` (`v1` or `v2`), `result`, and `secret` (the label of the key) or `reason` |
 | `close` | A connection has ended | `conn`, `uuid`, `token`, `secret`, `tls`, `end`, `duration_ms`, `commands`, and what was measured: `dl_...`, `ul_...`, `ping_...` |
 
@@ -320,6 +321,10 @@ The `result` of a token is `accepted`, `rejected`, or `not_checked` with `--no-t
 | `too_early`, `too_late` | Outside its time. If there are many, a [clock](#tokens) is probably wrong |
 | `parse_error` | It does not look like a token |
 | `v2_required` | A v1 token with `--v2-only` |
+
+A connection with `refused` has no other events. Its `reason` is `busy` if all workers and the queue are full,
+or `address_limit` if its address has too many, see [Limits](#limits). These are connections, not users:
+one measurement has several.
 
 `dl_bytes`, `dl_ms` and `dl_mbps` are for the real download, without the short pretest that clients do
 first. `dl_total_bytes` has both. `ul_...` is the same for uploads. One measurement uses several
@@ -402,7 +407,7 @@ and the tokens in
   also says why a connection ended.
 - Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact. Downloads in them are what
   the client got and how long that took. The pretest only counts for two new fields, `dl_total_bytes` and
-  `ul_total_bytes`.
+  `ul_total_bytes`. Connections that are turned away have an event as well, `refused`.
 - The greeting has a fixed version, see [above](#version-and-ip).
 
 ## License
