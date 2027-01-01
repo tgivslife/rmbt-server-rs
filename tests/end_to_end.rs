@@ -902,6 +902,25 @@ fn the_websocket_library_keeps_to_the_log_level() {
     assert!(debug.contains("[DEBUG] Received close frame"), "{debug}");
 }
 
+/// The TLS library would log the name in full, up to 60 KB of it, so that clients could fill the disk.
+#[test]
+fn a_wrong_server_name_is_not_in_the_log() {
+    let mut p = Program::start(&["-log", "trace"]);
+    let mut client = p.cert.client(connect(p.tls), &[&TLS13]);
+    let mut hello = Vec::new();
+    client.conn.write_tls(&mut hello).unwrap();
+    let name = hello.windows(9).position(|part| part == b"localhost");
+    hello[name.unwrap() + 5] = b' ';
+    client.sock.write_all(&hello).unwrap();
+    assert!(p.logged("[INFO ] [conn 1] TLS handshake failed: "));
+    assert!(p.logged("[conn 1] closing connection"));
+    let log = p.log();
+    assert!(
+        !log.iter().any(|line| line.contains("local ost")),
+        "{log:#?}"
+    );
+}
+
 #[test]
 fn a_refused_request_is_in_the_debug_log() {
     let mut p = Program::start(&["-log", "debug"]);

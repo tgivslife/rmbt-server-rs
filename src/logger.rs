@@ -14,10 +14,14 @@ use std::time::{Duration, Instant};
 ///
 /// At trace level the WebSocket library would log each message it receives, and with it whole
 /// tokens, which are enough for a measurement. So it stops at debug level.
+///
+/// The TLS library may only log errors. Its warnings show what a client sent, up to 300 KB for each
+/// connection, which could fill the disk. Why a handshake failed is logged without them.
 pub fn init(level: LevelFilter) -> anyhow::Result<()> {
     env_logger::Builder::new()
         .filter_level(level)
         .filter_module("tungstenite", level.min(LevelFilter::Debug))
+        .filter_module("rustls", level.min(LevelFilter::Error))
         .format(|buf, record| {
             let ts = jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S%.3f%:z");
             let message = OneLine(record.args());
