@@ -1,6 +1,7 @@
 //! Local connections and a throwaway certificate for the tests.
 
 use std::io::{self, Read, Write};
+use std::iter;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,17 +26,19 @@ use tungstenite::protocol::Role;
 /// seconds, so that a mistake fails the test instead of hanging it.
 pub fn tcp_pair() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let client = connect(listener.local_addr().unwrap());
     let (server, _) = listener.accept().unwrap();
-    for s in [&client, &server] {
-        set_options(s);
-    }
+    set_options(&server);
     (client, server)
 }
 
-/// A connection to `addr`, with the same timeouts.
+/// A connection to `addr`, with the same timeouts. Tries again, as Windows ignores a client whose
+/// port number was used for an upload shortly before. Each try gets another number.
 pub fn connect(addr: SocketAddr) -> TcpStream {
-    let client = TcpStream::connect(addr).unwrap();
+    let client = iter::repeat_with(|| TcpStream::connect_timeout(&addr, Duration::from_secs(1)))
+        .take(5)
+        .find_map(Result::ok)
+        .expect("no connection");
     set_options(&client);
     client
 }
