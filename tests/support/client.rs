@@ -37,13 +37,8 @@ impl<S: Read + Write> Client<S> {
             .unwrap();
         let mut client = Client::Raw(BufReader::new(stream));
         assert_eq!(client.line(), "HTTP/1.1 101 Switching Protocols\r\n");
-        loop {
-            match client.line().as_str() {
-                "\r\n" => return client,
-                "" => panic!("the answer to the upgrade is incomplete"),
-                _ => {}
-            }
-        }
+        while client.line() != "\r\n" {}
+        client
     }
 
     /// Send a line; the newline is added.
@@ -70,12 +65,14 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
-    /// The next line, with its newline; empty at the end of a raw connection.
+    /// The next line, with its newline. Fails at the end of the connection, so that no test waits
+    /// for ever for a line that does not come.
     pub fn line(&mut self) -> String {
         match self {
             Client::Raw(c) => {
                 let mut line = String::new();
                 c.read_line(&mut line).unwrap();
+                assert!(!line.is_empty(), "the server closed the connection");
                 line
             }
             Client::WebSocket(c) => match c.read().unwrap() {
