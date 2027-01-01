@@ -44,10 +44,10 @@ signal-hook = { version = "0.4", default-features = false }
 # arrives instead of busy-polling with a sleep interval.
 mio = { version = "1", features = ["net", "os-poll"] }
 
-# Listening on [::] for IPv6 only, which the standard library cannot set.
+# What the standard library cannot set: [::] for IPv6 only, room for new connections, reset at the end.
 socket2 = "0.6"
 
-# Pure-Rust TLS (no OpenSSL dependency).
+# TLS that does not need OpenSSL. Its encryption (aws-lc) is in C, so building needs a C compiler.
 rustls        = "0.23"
 
 # WebSocket framing — server-side only.
@@ -61,14 +61,14 @@ hmac = "0.13"
 # Base64 in tokens, /ip signatures and the WebSocket handshake.
 base64 = "0.22"
 
-# JSON request parsing for the /ip endpoint.
+# JSON for /ip and the events.
 serde_json = "1"
 
 # Logging framework (structured, level-filtered).
 log        = "0.4"
 env_logger = { version = "0.11", default-features = false }
 
-# Timestamps in log output.
+# Timestamps in the log and the events.
 jiff = "1"
 
 # Random bytes for the download test data.
@@ -78,7 +78,7 @@ fastrand = "2"
 anyhow = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Raising the limit for open files.
+# Raising the limit for open files, and asking what a client has not confirmed yet.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
