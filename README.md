@@ -193,7 +193,13 @@ the-key-of-another-one test
 ## Tokens
 
 A token is valid from 20 s before its start time, when the client has to wait, until 90 s after it.
-There are two kinds, and a control server can send both in one token:
+
+The clocks of this server and of the control server must be right, for example with NTP. The client's
+clock does not matter. If the control server is up to 20 s ahead, each client waits that long before its
+test. If it is further ahead, or more than 90 s behind, all tokens are refused. The log then has
+`client is 25s early` or `client is 95s late` at info level.
+
+There are two kinds of tokens, and a control server can send both in one:
 
 - **v1** is signed with HMAC-SHA1 and works from any address.
 - **v2** is signed with HMAC-SHA256 and works only from the address that the control server saw. If a
@@ -301,8 +307,19 @@ name of the machine, or what the environment variable `HOSTNAME` says (without s
 | `auth` | A client has sent a token | `conn`, `client`, `uuid`, `token` (`v1` or `v2`), `result`, and `secret` (the label of the key) or `reason` |
 | `close` | A connection has ended | `conn`, `uuid`, `token`, `secret`, `tls`, `end`, `duration_ms`, `commands`, and what was measured: `dl_...`, `ul_...`, `ping_...` |
 
-`conn` is the number of the connection, also in the log. The `uuid` is what the client says: for v2 tokens
-the server cannot check it.
+`conn` is the number of the connection, also in the log. It starts at 1 again after each restart, so use
+it only together with the machine and the time. The `uuid` is the open test UUID of the control server,
+without the `O` that it puts in front. It is what the client says: for v2 tokens the server cannot check it.
+
+The `result` of a token is `accepted`, `rejected`, or `not_checked` with `--no-token-check`.
+
+| `reason` | Why the token was refused |
+|---|---|
+| `invalid_hmac` | Signed with another key, or changed |
+| `invalid_ip` | A v2 token for another address |
+| `too_early`, `too_late` | Outside its time. If there are many, a [clock](#tokens) is probably wrong |
+| `parse_error` | It does not look like a token |
+| `v2_required` | A v1 token with `--v2-only` |
 
 `dl_bytes`, `dl_ms` and `dl_mbps` are for the real download, without the short pretest that clients do
 first. `dl_total_bytes` has both. `ul_...` is the same for uploads. One measurement uses several
@@ -312,6 +329,8 @@ shows, as each client has its own formula, and on bad lines the difference is la
 
 The real test is `GETTIME` and `PUT`, the pretest `GETCHUNKS` and `PUTNORESULT`. A `PUTNORESULT` that is
 the only upload of its connection counts as the test, as RTR's clients for the command line do it so.
+
+`ping_count` is the number of pings, `ping_min_ms` and `ping_max_ms` are the shortest and the longest.
 
 A test that the client broke off is included up to that moment. On Windows and behind a proxy `dl_...` can
 be too high then, as data that is still on its way to the client counts as received.
