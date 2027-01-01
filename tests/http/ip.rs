@@ -82,6 +82,23 @@ fn nat_types_match_control_server() {
     assert!(nat(r#""client_ip_local":"  ""#).contains(r#""nat_type":"is_ipv4""#));
 }
 
+/// As in Java: the old site-local range of IPv6 counts as local, the one used today (`fd00::`)
+/// does not.
+#[test]
+fn local_addresses_match_java() {
+    let nat = |local: &str, public| json(&format!(r#""client_ip_local":"{local}""#), public);
+    for local in ["127.0.0.1", "169.254.1.1", "172.16.0.1"] {
+        let answer = nat(local, "203.0.113.1");
+        assert!(answer.contains("nat_local_to_public_ipv4"), "{local}");
+    }
+    for local in ["::1", "fe80::1", "febf::1", "fec0::1", "feff::1"] {
+        let answer = nat(local, "2001:db8::1");
+        assert!(answer.contains("nat_local_to_public_ipv6"), "{local}");
+    }
+    let answer = nat("fd00::1", "2001:db8::1");
+    assert!(answer.contains("nat_public_to_public_ipv6"), "{answer}");
+}
+
 #[test]
 fn ipv6_and_mapped_clients() {
     let r = json(r#""client_ip_local":"2001:db8::1""#, "2001:db8::1");
@@ -154,13 +171,23 @@ fn a_given_token_must_be_valid() {
         "203.0.113.1".parse().unwrap(),
     );
     assert_eq!(status(&format!(r#"{{"token":"{unknown}"}}"#)), "403");
-    let expired = make_test_token(
-        "control-a-secret",
-        UUID,
-        now_secs() - 3600,
-        "203.0.113.1".parse().unwrap(),
-    );
-    assert_eq!(status(&format!(r#"{{"token":"{expired}"}}"#)), "403");
+}
+
+/// The time shows whether a clock is wrong.
+#[test]
+fn a_refused_token_gets_the_reason() {
+    let ip = "203.0.113.1".parse().unwrap();
+    for (start, reason) in [
+        (now_secs() - 3600, "token expired: client is 36"),
+        (now_secs() + 3600, "token not valid yet: client is 3"),
+    ] {
+        let token = make_test_token("control-a-secret", UUID, start, ip);
+        let body = format!(r#"{{"token":"{token}"}}"#);
+        let (status, message) = ip_response(body.as_bytes(), ip, &keys(), 1).err().unwrap();
+        assert_eq!(status, "403 Forbidden");
+        let expected = format!("invalid token: {reason}");
+        assert!(message.starts_with(&expected), "{message}");
+    }
 }
 
 #[test]

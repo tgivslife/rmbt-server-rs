@@ -87,14 +87,14 @@ fn json_builder_emits_object() {
 
 #[test]
 fn mbps_computes_throughput() {
-    // 1_000_000 bytes in 1 s = 8 Mbit/s.
+    // 1_000_000 bytes in 2 s = 4 Mbit/s.
     let mut s = ConnStats::new();
     s.add_download(Purpose::Pretest, 500, 7_000_000);
-    s.add_download(Purpose::Test, 1_000_000, 1_000_000_000);
+    s.add_download(Purpose::Test, 1_000_000, 2_000_000_000);
     s.add_upload(Purpose::Test, 100, 0);
     let body = close_body(&s);
     let download =
-        r#""dl_bytes":1000000,"dl_ms":1000.000,"dl_mbps":8.000,"dl_total_bytes":1000500,"#;
+        r#""dl_bytes":1000000,"dl_ms":2000.000,"dl_mbps":4.000,"dl_total_bytes":1000500,"#;
     assert!(body.contains(download), "{body}");
     let upload = r#""ul_bytes":100,"ul_ms":0.000,"ul_mbps":0.000,"ul_total_bytes":100}"#;
     assert!(body.ends_with(upload), "{body}");
