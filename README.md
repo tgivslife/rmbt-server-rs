@@ -34,21 +34,6 @@ part of the program.
 
 There is also an image for [Docker](#docker) and an example for [Kubernetes](#kubernetes).
 
-## Build
-
-You need the current stable [Rust](https://rustup.rs) and a C compiler, as a part of the TLS library
-is written in C.
-
-```sh
-cargo build --release
-```
-
-The program is then `target/release/rmbt-server`, on Windows with `.exe`. It needs no other files of
-the project.
-
-It reports the last git tag as its version, or `0.0.0-dev` if there is none. The environment variables
-`RMBT_SERVER_VERSION` and `RMBT_SERVER_BRANCH` override what git says during the build.
-
 ## Try it
 
 On Linux, in the folder with the download:
@@ -92,16 +77,7 @@ It now takes TLS connections on port 443, over IPv4 and IPv6. All settings are o
 there is no configuration file. Certificate and keys are read once, so restart the server when they
 change.
 
-- **Log:** it goes to stderr. Without `-log` there is none, except for the reason why the server does
-  not start. Times are in the time zone of the system, in a container usually UTC, and end with the
-  difference from UTC, such as `+02:00`. The last line of a connection has the reason why it ended,
-  such as `(quit)`, see [Events](#events).
-- **No proxy in front:** the server has to see the address of the client itself, for v2 tokens and
-  for `/ip`.
-- **Open files:** on Linux each connection needs one, and with the default settings there can be 1,800
-  connections. The server raises its limit by itself, as far as the system allows (`ulimit -Hn`). If that
-  is not enough, the log has a warning: raise the hard limit, or use fewer workers (`-t`). When the files
-  run out, new clients wait.
+Do not put a proxy in front of it: the server has to see [the address of the client](#the-address-of-the-client).
 
 ## Docker
 
@@ -133,15 +109,16 @@ services:
     stop_grace_period: 15s
     volumes:
       - /srv/rmbt-server:/etc/rmbt-server:ro
-    command: -L [::]:8443 -c fullchain.pem -k privkey.pem -S secret.key -t ${WORKERS:-200} -log info
+    command: >-
+      -L [::]:8443 -c fullchain.pem -k privkey.pem -S secret.key
+      -t ${WORKERS:-200} -log info
 ```
 
 Compose can take parts of it from variables, here the number of workers from `WORKERS`, or 200 without it.
 The variables can also be in a file `.env` next to it. The server itself reads no options from variables.
 
-- **`--network host`:** the server uses the network of the machine directly. Otherwise it may see an
-  address of Docker instead of the one of the client. Then it refuses v2 tokens, and all clients share
-  the [limit for one address](#limits).
+- **`--network host`:** the server uses the network of the machine directly, and sees
+  [the address of the client](#the-address-of-the-client).
 - **Not root:** the server runs as user 10001. This user has to be able to read the files, and cannot
   open ports below 1024 with `--network host`.
 - **Smaller image:** the tag of a version with `-distroless` at the end, or `distroless` for the newest one.
@@ -154,23 +131,41 @@ The variables can also be in a file `.env` next to it. The server itself reads n
 
 ## Kubernetes
 
-[kubernetes.yaml](https://github.com/tgivslife/rmbt-server-rs/blob/main/packaging/kubernetes.yaml) is an example that starts one server on each machine with a
-certain label. How to use it is at the top of the file. If you write your own:
+[kubernetes.yaml](https://github.com/tgivslife/rmbt-server-rs/blob/main/packaging/kubernetes.yaml)
+is an example that starts one server on each machine with a certain label. How to use it is at the top of the file. If you write your own:
 
-- **Address of the client:** use `hostNetwork`, or a Service with `externalTrafficPolicy: Local`. With
-  other Services and behind an Ingress the server sees an address of the cluster. Then it refuses v2
-  tokens, and all clients share the [limit for one address](#limits).
+- **Network:** use `hostNetwork`, so that the server sees
+  [the address of the client](#the-address-of-the-client).
 - **Health checks:** do not use `/version` for a `livenessProbe`. It does not answer while all workers are
   busy, and Kubernetes would then end running measurements.
 - **CPU:** set no limit, and run nothing else on the machine if possible. Otherwise the results are too
   low.
-- **Memory and number of connections:** see [Settings for one CPU](#settings-for-one-cpu).
+- **Memory and number of connections:** see [How many clients](#how-many-clients).
 
-## Settings for one CPU
+## The address of the client
+
+The server has to see the address of the client itself. If it sees another one, such as that of a proxy:
+
+- it refuses v2 tokens
+- `/ip` answers with the wrong address
+- all clients share the [limit for one address](#limits)
+
+| Where | What to do |
+|---|---|
+| Behind a proxy | Let the clients connect to the server directly. |
+| Docker | Use `--network host`. Otherwise the server may see an address of Docker. |
+| Kubernetes | Use `hostNetwork`, or a Service with `externalTrafficPolicy: Local`. With other Services and behind an Ingress the server sees an address of the cluster. |
+
+If that is not possible, set a higher [limit for one address](#limits) with `--logins-per-address`, or `0` for
+none, also in the queue.
+
+## How many clients
 
 `-t` decides how many clients can measure at the same time. When all connections are in use, the others
-wait for their turn. A higher number shortens the wait, but if too many measure at once, the CPU cannot
-keep up and the results are too low.
+wait for their turn. A higher number shortens the wait, but if too many measure at once, the results are
+too low. The CPU and the line of the server each set a limit: use the lower of the two.
+
+**The CPU** cannot keep up with too many clients. For one CPU:
 
 | Clients with lines of 1 Gbit/s | `-t` | Clients at the same time, with 5 connections each |
 |---|---|---|
@@ -189,9 +184,8 @@ This was measured with one core of a fast desktop processor (AMD Ryzen 9 7950X),
 with RTR's Rust client and a version of it that uploads like RTR's apps. A slower processor needs lower
 numbers.
 
-**The line of the server** sets a limit as well. All clients that measure at the same time share it, and if
-it is full, the results are too low. RTR's clients measure with 3 to 5 connections each, so `-t` should be at
-most:
+**The line of the server** is shared by all clients that measure at the same time. If it is full, the results
+are too low. RTR's clients measure with 3 to 5 connections each, so `-t` should be at most:
 
 ```text
 3 x speed of the server's line / speed of the clients' lines
@@ -211,7 +205,7 @@ Clients with 1 Gbit/s need a server with a faster line than that.
 | `--tls13-only` | Refuse TLS 1.2. |
 | `--hsts` | Tell browsers to use only HTTPS for this host, for one year. |
 | `-S PATH` | Key file. Default: `secret.key`. |
-| `-t N` | Number of workers, which is how many connections are served at the same time. Default: 200. See [Settings for one CPU](#settings-for-one-cpu). |
+| `-t N` | Number of workers, which is how many connections are served at the same time. Default: 200. See [How many clients](#how-many-clients). |
 | `--logins-per-address N` | How many workers one address may hold [without a login](#limits). Default: a quarter of them, at least 20. `0` turns the limit off. |
 | `--no-token-check` | Accept any token for a measurement. Only for tests. `/ip` still checks tokens. |
 | `--v2-only` | Accept only [v2 tokens](#tokens) for a measurement. Does not apply to `/ip`. |
@@ -297,13 +291,18 @@ at warn level.
   behind it as well, until its connections have ended.
 - **IPv6:** all addresses of a /56 count as one. A home connection often has that many, but up to 256
   phones can share one too. Whoever has a larger block, such as a /48, can get around the limit.
-- **Behind a proxy, an Ingress or some Services of Kubernetes, or in Docker without `--network host`,** all
-  clients may come from the same address. Set a higher limit, or `0` for none, also in the queue.
+- **Behind a proxy and in some networks of Docker and Kubernetes,** all clients may come from the same
+  address, see [The address of the client](#the-address-of-the-client).
 - **With 20 workers or fewer** the default does not help. Set a lower limit. With 1 or 2 workers, one
   address can still fill the queue, whatever the limit is.
 
 It does not help against many addresses at once, nor against clients with a valid token. Those can hold
 a worker for 5 minutes, and then need a new token.
+
+**Open files:** on Linux each connection needs one, and with the default settings there can be 1,800
+connections. The server raises its limit by itself, as far as the system allows (`ulimit -Hn`). If that is
+not enough, the log has a warning: raise the hard limit, or use fewer workers (`-t`). When the files run
+out, new clients wait.
 
 ## Stopping
 
@@ -318,6 +317,14 @@ or `stop_grace_period: 15s` in Compose.
 | 0 | Stopped |
 | 1 | Could not start; the reason is on stderr |
 | 130, 143 | Ended at once, after a second signal: Ctrl+C or SIGTERM |
+
+## Log
+
+The log goes to stderr. Without `-log` there is none, except for the reason why the server does not start.
+
+Times are in the time zone of the system, in a container usually UTC, and end with the difference from UTC,
+such as `+02:00`. The last line of a connection has the reason why it ended, such as `(quit)`, see
+[Events](#events).
 
 ## `/version` and `/ip`
 
@@ -414,6 +421,49 @@ be too high then, as data that is still on its way to the client counts as recei
 | `error` | Another error of the connection |
 | `panic` | A bug in the server |
 
+## Differences from the original
+
+- It does not start if something is wrong with its settings, and says what. The original starts with all
+  of these:
+  - a certificate that it cannot use, or a private key that belongs to another one
+  - `-c` without `-k` or the other way round, or `-L` without both
+  - a key with fewer than 5 characters in the key file
+  - `-t 0`, or an option without its value
+- A connection waits only if all workers are busy, not if a certain one is.
+- The login, each upload and the whole measurement have a time limit, so that slow clients cannot hold
+  the workers.
+- One address can only have a [limited number](#limits) of connections without a login.
+- SIGTERM works like Ctrl+C, and open connections can finish.
+- On Linux it raises its limit for [open files](#limits) by itself.
+- A client that speaks TLS on the port without TLS is refused at once, instead of holding a worker for 30
+  seconds.
+- `/version` also answers `HEAD` requests.
+- WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end
+  from a broken connection.
+- Downloads with small chunks are faster, as many chunks are sent at once.
+- An upload takes little memory, whatever its chunk size.
+- The log has no tokens and no signatures, and its times say how far they are from UTC. After a login, it
+  also says why a connection ended.
+- Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact. Downloads in them are what
+  the client got and how long that took. The pretest only counts for two new fields, `dl_total_bytes` and
+  `ul_total_bytes`. Connections that are turned away have an event as well, `refused`.
+- The greeting has a fixed version, see [above](#version-and-ip).
+
+## Build
+
+You need the current stable [Rust](https://rustup.rs) and a C compiler, as a part of the TLS library
+is written in C.
+
+```sh
+cargo build --release
+```
+
+The program is then `target/release/rmbt-server`, on Windows with `.exe`. It needs no other files of
+the project.
+
+It reports the last git tag as its version, or `0.0.0-dev` if there is none. The environment variables
+`RMBT_SERVER_VERSION` and `RMBT_SERVER_BRANCH` override what git says during the build.
+
 ## Development
 
 ```sh
@@ -442,34 +492,6 @@ RTR describes the protocol in
 [RMBT_specification.md](https://github.com/rtr-nettest/open-rmbt-server/blob/v1.10.1/RMBT_specification.md)
 and the tokens in
 [token-migration.md](https://github.com/rtr-nettest/open-rmbt-server/blob/v1.10.1/token-migration.md).
-
-## Differences from the original
-
-- It does not start if something is wrong with its settings, and says what. The original starts with all
-  of these:
-  - a certificate that it cannot use, or a private key that belongs to another one
-  - `-c` without `-k` or the other way round, or `-L` without both
-  - a key with fewer than 5 characters in the key file
-  - `-t 0`, or an option without its value
-- A connection waits only if all workers are busy, not if a certain one is.
-- The login, each upload and the whole measurement have a time limit, so that slow clients cannot hold
-  the workers.
-- One address can only have a [limited number](#limits) of connections without a login.
-- SIGTERM works like Ctrl+C, and open connections can finish.
-- On Linux it raises its limit for [open files](#run-it) by itself.
-- A client that speaks TLS on the port without TLS is refused at once, instead of holding a worker for 30
-  seconds.
-- `/version` also answers `HEAD` requests.
-- WebSocket and TLS connections end with their closing messages, so that a client can tell a regular end
-  from a broken connection.
-- Downloads with small chunks are faster, as many chunks are sent at once.
-- An upload takes little memory, whatever its chunk size.
-- The log has no tokens and no signatures, and its times say how far they are from UTC. After a login, it
-  also says why a connection ended.
-- Events come from `rmbt-server` instead of `rmbtd`, and `end` is more exact. Downloads in them are what
-  the client got and how long that took. The pretest only counts for two new fields, `dl_total_bytes` and
-  `ul_total_bytes`. Connections that are turned away have an event as well, `refused`.
-- The greeting has a fixed version, see [above](#version-and-ip).
 
 ## License
 
