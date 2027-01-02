@@ -120,6 +120,7 @@ fn websocket_lines_come_as_text_or_binary() {
     for msg in [
         Message::text("PING\n"),
         Message::text("PING\r\n"),
+        Message::text("PING\n\n"),
         Message::text("PING"),
         Message::binary(&b"PING\r\n"[..]),
     ] {

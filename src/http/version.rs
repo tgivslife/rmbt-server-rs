@@ -3,6 +3,7 @@
 use std::io;
 
 use super::{Request, Response};
+use crate::json::Json;
 use crate::logger::cut_long_words;
 use crate::stream::Transport;
 
@@ -10,7 +11,7 @@ use crate::stream::Transport;
 /// `GET /RMBTControlServer/version` of the control server but with the
 /// version only, e.g. `{"version":"v1.9.0-1-g0601658(dev)"}`.
 pub fn body() -> String {
-    format!(r#"{{"version":"{}"}}"#, version())
+    Json::new().str("version", &version()).done()
 }
 
 /// `v<version>(<branch>)`; without a known branch just `v<version>`.

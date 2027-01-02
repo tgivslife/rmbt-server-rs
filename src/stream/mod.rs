@@ -58,67 +58,15 @@ impl Stream {
         Stream::WebSocket(Box::new(socket))
     }
 
-    /// Read one newline-terminated protocol line (newline is stripped).
-    /// Returns an error on EOF or if the line exceeds `MAX_LINE_LENGTH`.
+    /// Read one protocol line, without its end. Fails at the end of the connection, or if the line
+    /// is longer than `MAX_LINE_LENGTH`.
     pub fn read_line(&mut self) -> io::Result<String> {
-        match self {
-            Stream::Raw(br) => {
-                // Bound the read to MAX_LINE_LENGTH+1 bytes so a client cannot
-                // exhaust memory by sending a "line" that never contains a
-                // newline: `read_until` would otherwise buffer without limit.
-                let mut buf = Vec::new();
-                let n = br
-                    .by_ref()
-                    .take(MAX_LINE_LENGTH as u64 + 1)
-                    .read_until(b'\n', &mut buf)?;
-                if n == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "connection closed",
-                    ));
-                }
-                // Over the cap (with or without a terminating newline) → refuse.
-                if buf.len() > MAX_LINE_LENGTH {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
-                }
-                // strip trailing \n and \r\n
-                if buf.last() == Some(&b'\n') {
-                    buf.pop();
-                }
-                if buf.last() == Some(&b'\r') {
-                    buf.pop();
-                }
-                String::from_utf8(buf).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in line")
-                })
-            }
-            Stream::WebSocket(ws) => {
-                // WebSocket frames arrive complete; keep reading until we get a
-                // text or binary frame (skip control frames like Ping/Pong).
-                loop {
-                    match ws.read() {
-                        Ok(Message::Text(t)) => {
-                            return Ok(t.trim_end_matches('\n').trim_end_matches('\r').to_string());
-                        }
-                        Ok(Message::Binary(b)) => {
-                            let mut s = String::from_utf8_lossy(&b).into_owned();
-                            if s.ends_with('\n') {
-                                s.pop();
-                            }
-                            if s.ends_with('\r') {
-                                s.pop();
-                            }
-                            return Ok(s);
-                        }
-                        Ok(Message::Close(_)) => {
-                            return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
-                        }
-                        Ok(_) => {} // ping/pong/continuation
-                        Err(e) => return Err(websocket_error(e)),
-                    }
-                }
-            }
-        }
+        let line = match self {
+            Stream::Raw(br) => read_raw_line(br)?,
+            Stream::WebSocket(ws) => read_message(ws)?,
+        };
+        let line = line.trim_end_matches('\n').trim_end_matches('\r');
+        Ok(line.to_string())
     }
 
     /// Write a protocol line, over WebSocket as a text message.
@@ -240,6 +188,36 @@ impl Stream {
         match self {
             Stream::Raw(br) => br.get_mut(),
             Stream::WebSocket(ws) => ws.get_mut().transport_mut(),
+        }
+    }
+}
+
+fn read_raw_line(reader: &mut BufReader<Transport>) -> io::Result<String> {
+    // Without a limit, a client could fill the memory with a line that never ends.
+    let mut limited = reader.take(MAX_LINE_LENGTH as u64 + 1);
+    let mut line = Vec::new();
+    if limited.read_until(b'\n', &mut line)? == 0 {
+        let message = "connection closed";
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, message));
+    }
+    if line.len() > MAX_LINE_LENGTH {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
+    }
+    String::from_utf8(line)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-8 in line"))
+}
+
+/// Over WebSocket, each line is a message.
+fn read_message(ws: &mut WebSocket<Frames>) -> io::Result<String> {
+    loop {
+        match ws.read() {
+            Ok(Message::Text(text)) => return Ok(text.to_string()),
+            Ok(Message::Binary(data)) => return Ok(String::from_utf8_lossy(&data).into_owned()),
+            Ok(Message::Close(_)) => {
+                return Err(io::Error::new(io::ErrorKind::ConnectionReset, "ws close"));
+            }
+            Ok(_) => {} // a ping or its answer
+            Err(e) => return Err(websocket_error(e)),
         }
     }
 }

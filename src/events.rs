@@ -24,13 +24,12 @@
 //! * `close` — the outcome: duration plus server-measured download/upload throughput and
 //!   ping, and how the connection ended.
 
-use serde_json::Value;
-use std::fmt::Display;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::json::Json;
 use crate::protocol::greeting::Greeting;
 
 const APP_NAME: &str = "rmbt-server";
@@ -52,7 +51,7 @@ pub enum Purpose {
 /// Server-measured accounting for one connection, populated by the command handlers
 /// and reported in the `close` event. The RMBT server does not compute the client's
 /// final "quality" result — only what it can observe: bytes/time and ping RTT.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ConnStats {
     pub download_bytes: u64,
     pub download_ns: u128,
@@ -71,22 +70,6 @@ pub struct ConnStats {
 }
 
 impl ConnStats {
-    pub fn new() -> Self {
-        Self {
-            download_bytes: 0,
-            download_ns: 0,
-            upload_bytes: 0,
-            upload_ns: 0,
-            download_total: 0,
-            upload_total: 0,
-            maybe_pretest: false,
-            ping_count: 0,
-            ping_min_ns: u128::MAX,
-            ping_max_ns: 0,
-            commands: 0,
-        }
-    }
-
     pub fn add_download(&mut self, purpose: Purpose, bytes: u64, ns: u128) {
         self.download_total += bytes;
         if purpose == Purpose::Test {
@@ -120,19 +103,11 @@ impl ConnStats {
     }
 
     pub fn add_ping(&mut self, ns: u128) {
-        self.ping_count += 1;
-        if ns < self.ping_min_ns {
+        if self.ping_count == 0 || ns < self.ping_min_ns {
             self.ping_min_ns = ns;
         }
-        if ns > self.ping_max_ns {
-            self.ping_max_ns = ns;
-        }
-    }
-}
-
-impl Default for ConnStats {
-    fn default() -> Self {
-        Self::new()
+        self.ping_max_ns = self.ping_max_ns.max(ns);
+        self.ping_count += 1;
     }
 }
 
@@ -338,40 +313,4 @@ fn mbps(bytes: u64, ns: u128) -> f64 {
         return 0.0;
     }
     (bytes as f64 * 8.0) / (ns as f64 / 1_000_000_000.0) / 1_000_000.0
-}
-
-/// A JSON object. Unlike that of `serde_json`, it keeps the order of its fields.
-struct Json(String);
-
-impl Json {
-    fn new() -> Self {
-        Self(String::new())
-    }
-
-    /// `value` is JSON already.
-    fn field(mut self, key: &str, value: impl Display) -> Self {
-        let before = if self.0.is_empty() { '{' } else { ',' };
-        self.0.push_str(&format!("{before}\"{key}\":{value}"));
-        self
-    }
-
-    fn str(self, key: &str, value: &str) -> Self {
-        self.field(key, Value::from(value))
-    }
-
-    fn int(self, key: &str, value: u64) -> Self {
-        self.field(key, value)
-    }
-
-    fn bool(self, key: &str, value: bool) -> Self {
-        self.field(key, value)
-    }
-
-    fn float(self, key: &str, value: f64) -> Self {
-        self.field(key, format!("{value:.3}"))
-    }
-
-    fn done(self) -> String {
-        self.0 + "}"
-    }
 }

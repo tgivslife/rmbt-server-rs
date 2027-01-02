@@ -8,6 +8,7 @@ use std::net::IpAddr;
 use super::{Request, Response};
 use crate::config::SecretKey;
 use crate::events::ConnInfo;
+use crate::json::Json;
 use crate::logger::cut_long_words;
 use crate::protocol::token::{Rejected, check_ip_token};
 use crate::signature::{self, mapped_ipv6};
@@ -198,7 +199,10 @@ pub fn ip_response(
     let public = public.to_canonical();
     let nat_type = nat_type(local, public);
     let v = if public.is_ipv4() { "4" } else { "6" };
-    let mut json = format!(r#"{{"v":"{v}","ip":"{public}","nat_type":"{nat_type}""#);
+    let mut json = Json::new()
+        .str("v", v)
+        .str("ip", &public.to_string())
+        .str("nat_type", &nat_type);
     let mut note = nat_type;
 
     match token {
@@ -214,20 +218,20 @@ pub fn ip_response(
                 )
             })?;
             let signature = ip_signature(checked.key, public, &uuid);
-            json.push_str(&format!(
-                r#","matching_ip":{},"signature":"{}""#,
-                checked.matching_ip,
-                B64.encode(signature),
-            ));
+            json = json
+                .bool("matching_ip", checked.matching_ip)
+                .str("signature", &B64.encode(signature));
             note.push_str(&format!(
                 ", key '{}', matching_ip={}, signed",
                 checked.key.label, checked.matching_ip
             ));
         }
     }
-    json.push('}');
 
-    Ok(IpAnswer { json, note })
+    Ok(IpAnswer {
+        json: json.done(),
+        note,
+    })
 }
 
 /// Message for a token the `/ip` check refuses.
@@ -272,22 +276,15 @@ fn nat_type(local: Option<IpAddr>, public: IpAddr) -> String {
         return format!("is_{}", version(&public));
     };
     if local == public {
-        format!("no_nat_{}", version(&public))
-    } else if local.is_ipv4() == public.is_ipv4() {
-        format!(
-            "nat_{}_to_{}_{}",
-            scope(&local),
-            scope(&public),
-            version(&public)
-        )
-    } else {
-        format!(
-            "nat_{}_to_{}_{}",
-            version(&local),
-            scope(&public),
-            version(&public)
-        )
+        return format!("no_nat_{}", version(&public));
     }
+    let same_version = local.is_ipv4() == public.is_ipv4();
+    let from = if same_version {
+        scope(&local)
+    } else {
+        version(&local)
+    };
+    format!("nat_{from}_to_{}_{}", scope(&public), version(&public))
 }
 
 /// Java's link-local || loopback || site-local, as used by the control server.

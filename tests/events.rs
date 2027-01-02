@@ -88,7 +88,7 @@ fn json_builder_emits_object() {
 #[test]
 fn mbps_computes_throughput() {
     // 1_000_000 bytes in 2 s = 4 Mbit/s.
-    let mut s = ConnStats::new();
+    let mut s = ConnStats::default();
     s.add_download(Purpose::Pretest, 500, 7_000_000);
     s.add_download(Purpose::Test, 1_000_000, 2_000_000_000);
     s.add_upload(Purpose::Test, 100, 0);
@@ -103,7 +103,7 @@ fn mbps_computes_throughput() {
 /// Otherwise the sum of the speeds of all connections would have the pretest in it.
 #[test]
 fn a_connection_with_only_a_pretest_has_no_speed() {
-    let mut s = ConnStats::new();
+    let mut s = ConnStats::default();
     s.add_download(Purpose::Pretest, 500, 7_000_000);
     s.add_upload(Purpose::Pretest, 100, 7_000_000);
     let body = close_body(&s);
@@ -114,7 +114,7 @@ fn a_connection_with_only_a_pretest_has_no_speed() {
 /// Only the next upload shows that a PUTNORESULT was a pretest.
 #[test]
 fn an_upload_is_taken_back_if_it_was_a_pretest() {
-    let mut s = ConnStats::new();
+    let mut s = ConnStats::default();
     let purpose = s.start_upload(false);
     s.add_upload(purpose, 100, 7);
     assert_eq!((s.upload_bytes, s.upload_ns, s.upload_total), (100, 7, 100));
@@ -125,7 +125,7 @@ fn an_upload_is_taken_back_if_it_was_a_pretest() {
 
 #[test]
 fn stats_track_min_ping_and_totals() {
-    let mut s = ConnStats::new();
+    let mut s = ConnStats::default();
     s.add_download(Purpose::Test, 1000, 500);
     s.add_download(Purpose::Test, 2000, 1500);
     s.add_ping(900);
@@ -203,7 +203,7 @@ fn auth_names_the_key_or_the_reason() {
 #[test]
 fn close_leaves_out_what_was_not_measured() {
     let head = r#"{"event":"close","conn":7,"uuid":"some-uuid","token":"v2","secret":"prod","tls":true,"end":"quit","duration_ms":18.482,"commands":0"#;
-    assert_eq!(close_body(&ConnStats::new()), format!("{head}}}"));
+    assert_eq!(close_body(&ConnStats::default()), format!("{head}}}"));
 
     let mut s = ConnStats::default();
     s.add_ping(102_000);

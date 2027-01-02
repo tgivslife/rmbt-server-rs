@@ -17,7 +17,7 @@ fn run(over_websocket: bool, talk: impl FnOnce(&mut Client)) -> (io::Result<()>,
     let (mut client, mut stream) = session(over_websocket);
     thread::scope(move |scope| {
         let served = scope.spawn(move || {
-            let mut stats = ConnStats::new();
+            let mut stats = ConnStats::default();
             let result = run_commands(&mut stream, 1, "some-uuid", &Config::default(), &mut stats);
             (result, stats)
         });
@@ -527,7 +527,7 @@ fn the_time_of_a_download_ends_with_the_last_successful_write() {
         socket.set_write_timeout(Some(SILENCE)).unwrap();
         let (stats, total) = thread::scope(|scope| {
             let served = scope.spawn(|| {
-                let mut stats = ConnStats::new();
+                let mut stats = ConnStats::default();
                 let start = Instant::now();
                 run_commands(&mut stream, 1, "some-uuid", &Config::default(), &mut stats)
                     .unwrap_err();
