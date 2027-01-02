@@ -219,6 +219,8 @@ fn matching_ip_reports_whether_the_token_was_issued_for_this_address() {
     assert!(other.json.contains(r#""ip":"2001:db8::7""#));
     assert!(other.json.contains(r#""matching_ip":false"#));
     assert!(other.json.contains(r#""signature":"#));
+    let reason = "matching_ip=false (source IP does not match token), signed";
+    assert!(other.note.ends_with(reason), "{}", other.note);
 }
 
 #[test]

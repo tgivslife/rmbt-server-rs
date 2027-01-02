@@ -1,6 +1,6 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-use log::info;
+use log::{debug, info};
 use std::io;
 use std::time::Duration;
 
@@ -9,8 +9,8 @@ use crate::config::{
     constants::{CHUNK_SIZE, GREETING, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE},
 };
 use crate::events::{AuthResult, ConnInfo};
-use crate::logger::{LONGEST_WORD, cut_long_words};
-use crate::protocol::token::{Accepted, Rejected, validate_token};
+use crate::logger::cut_long_words;
+use crate::protocol::token::{Accepted, Rejected, uuid_of, validate_token, version_of};
 use crate::stream::Stream;
 
 /// Outcome of a successful greeting, carried through to the connection's close event.
@@ -86,25 +86,26 @@ pub fn run_greeting(
     token_sent();
 
     let uuid = uuid_of(token_value).to_string();
-    // The `#v2#` marker selects v2 validation; otherwise the token is v1.
-    let token_type = if token_value.contains("#v2#") {
-        "v2"
-    } else {
-        "v1"
-    };
+    let token_type = version_of(token_value);
 
     // ── Validate HMAC + time window ───────────────────────────────────────────
     let label = if config.check_token {
         // The v2 token binds the client source address, so pass it through.
-        match validate_token(token_value, keys, conn_id, conn.ip, config.v2_only) {
+        match validate_token(token_value, keys, conn.ip, config.v2_only) {
             Ok(Accepted { sleep_secs, label }) => {
-                info!("[conn {conn_id}] valid token; uuid={uuid} key='{label}'");
+                info!(
+                    "[conn {conn_id}] {token_type} token HMAC accepted by key '{label}'; uuid={uuid}"
+                );
+                if sleep_secs > 0 {
+                    debug!("[conn {conn_id}] client is {sleep_secs}s early; will sleep");
+                }
                 conn.report_auth(&uuid, token_type, AuthResult::Accepted { label: &label });
                 // Wait if the client connected slightly before the allowed start time.
                 stream.tcp().wait(Duration::from_secs(sleep_secs))?;
                 label
             }
             Err(rejected) => {
+                info!("[conn {conn_id}] {token_type} token rejected: {rejected}; uuid={uuid}");
                 let reason = reject_reason(&rejected);
                 conn.report_auth(&uuid, token_type, AuthResult::Rejected { reason });
                 let _ = stream.write_line("ERR\n");
@@ -133,30 +134,14 @@ pub fn run_greeting(
     }))
 }
 
-/// The UUID of a token, for the log and the events. The combined token starts with the v1
-/// `<uuid>_...` prefix, so this yields the uuid for v2 tokens as well.
-///
-/// Empty if the token starts with something else. That may be its signature, which must not be
-/// logged. A signature is never taken for a UUID, as it has 22 to 28 characters. Shorter names are
-/// fine: with `--no-token-check` clients may use any.
-fn uuid_of(token: &str) -> &str {
-    let start = token.split('_').next().unwrap_or("");
-    let length_fits = start.len() == 36 || start.len() <= LONGEST_WORD;
-    let is_uuid = length_fits
-        && start
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if is_uuid { start } else { "" }
-}
-
 /// The short machine-readable reason of a refusal, for the `auth` event.
 fn reject_reason(rejected: &Rejected) -> &'static str {
     match rejected {
         Rejected::InvalidHmac => "invalid_hmac",
         Rejected::InvalidIp => "invalid_ip",
-        Rejected::TooEarly { .. } => "too_early",
-        Rejected::TooLate { .. } => "too_late",
-        Rejected::ParseError => "parse_error",
+        Rejected::TooEarly(_) => "too_early",
+        Rejected::TooLate(_) => "too_late",
+        Rejected::ParseError(_) => "parse_error",
         Rejected::V2Required => "v2_required",
     }
 }

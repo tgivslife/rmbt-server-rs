@@ -1,15 +1,23 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
+//! Checks tokens. Nothing is logged here: the result says everything, and the caller knows the
+//! connection.
+
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use log::{debug, info};
+use std::fmt::{self, Display, Formatter};
 use std::net::IpAddr;
+use std::slice;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::{
     SecretKey,
     constants::{MAX_ACCEPT_EARLY, MAX_ACCEPT_LATE},
 };
+use crate::logger::LONGEST_WORD;
 use crate::signature::{self, mapped_ipv6};
+
+/// Between the v1 and the v2 part of a token. `#` is not in the base64 alphabet.
+const V2_MARKER: &str = "#v2#";
 
 /// A valid token.
 #[derive(Debug)]
@@ -20,247 +28,131 @@ pub struct Accepted {
     pub label: String,
 }
 
-/// Why a token is refused.
+/// Why a token is refused. As text it is the reason for the log.
 #[derive(Debug)]
 pub enum Rejected {
-    /// HMAC signature did not match any loaded key (v1, or v2 time HMAC).
+    /// It does not look like a token.
+    ParseError(&'static str),
+    /// It was not issued with any of the keys.
     InvalidHmac,
-    /// v2 only: the time HMAC matched a key, but the connecting source IP does not
-    /// match the token's IP HMAC.
+    /// It was issued for another address (v2 only).
     InvalidIp,
-    /// HMAC matched but the token is not valid yet — the client connected more than
-    /// `MAX_ACCEPT_EARLY` seconds before the token's start time.
-    TooEarly { reason: String },
-    /// HMAC matched but the token has expired — the client connected more than
-    /// `MAX_ACCEPT_LATE` seconds after the token's start time.
-    TooLate { reason: String },
-    /// Token string did not parse.
-    ParseError,
-    /// A legacy v1 token was presented but the server is configured for v2 only.
+    /// How many seconds early the client is, more than `MAX_ACCEPT_EARLY`.
+    TooEarly(i64),
+    /// How many seconds late the client is, more than `MAX_ACCEPT_LATE`.
+    TooLate(i64),
+    /// There is no v2 part, but one is needed.
     V2Required,
 }
 
-/// Validate an RMBT authentication token, auto-detecting the version.
+impl Display for Rejected {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ParseError(what) => write!(f, "malformed, {what}"),
+            Self::InvalidHmac => write!(f, "HMAC mismatch"),
+            Self::InvalidIp => write!(f, "source IP does not match token"),
+            Self::TooEarly(seconds) => write!(
+                f,
+                "token not valid yet: client is {seconds}s early (max {MAX_ACCEPT_EARLY})"
+            ),
+            Self::TooLate(seconds) => write!(
+                f,
+                "token expired: client is {seconds}s late (max {MAX_ACCEPT_LATE})"
+            ),
+            Self::V2Required => write!(f, "no v2 part"),
+        }
+    }
+}
+
+/// The UUID of a token, for the log and the events. The combined token starts with the v1
+/// `<uuid>_...` prefix, so this yields the uuid for v2 tokens as well.
 ///
-/// The control server emits a combined token `<v1>_#v2#<base64-v2>`, where:
+/// Empty if the token starts with something else. That may be its signature, which must not be
+/// logged. A signature is never taken for a UUID, as it has 22 to 28 characters. Shorter names are
+/// fine: with `--no-token-check` clients may use any.
+pub fn uuid_of(token: &str) -> &str {
+    let start = token.split('_').next().unwrap_or("");
+    let length_fits = start.len() == 36 || start.len() <= LONGEST_WORD;
+    let is_uuid = length_fits
+        && start
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if is_uuid { start } else { "" }
+}
+
+/// The version of a token, for the log and the events.
+pub fn version_of(token: &str) -> &'static str {
+    if token.contains(V2_MARKER) {
+        "v2"
+    } else {
+        "v1"
+    }
+}
+
+/// Check the token of a measurement. The control server issues `<v1>_#v2#<v2>`, where:
 ///
-/// **v1** (legacy): `<UUID>_<UNIX_TIMESTAMP>_<BASE64_HMAC_SHA1>` — the HMAC-SHA1 is
-/// computed over `UUID_TIMESTAMP`. A pure v1 token has no `#v2#` marker.
+/// **v1** (legacy) is `<UUID>_<UNIX_TIMESTAMP>_<BASE64_HMAC_SHA1>`, the HMAC-SHA1 of
+/// `UUID_TIMESTAMP`. Some control servers issue only this part.
 ///
-/// **v2** (`open-rmbt-udp-ping` schema): the part after the `#v2#` marker is base64 of 16 bytes
+/// **v2** (`open-rmbt-udp-ping` schema) is base64 of 16 bytes
 /// `time(4 BE) ‖ HMAC-SHA256(key, time)[0..8] ‖ HMAC-SHA256(key, time ‖ ip16)[0..4]`,
 /// where `time` is the low 32 bits of the Unix start time and `ip16` is the client
-/// source address as IPv4-mapped IPv6. Both the **time** and the **source IP** are checked.
+/// source address as IPv4-mapped IPv6.
 ///
-/// If the `#v2#` marker is present the v2 part is validated (the v1 prefix is ignored);
-/// otherwise the token is validated as v1. `source_ip` is the address the connection
-/// actually came from (checked for v2). When `v2_only` is set, a token without a v2
-/// part is rejected.
-///
-/// Multiple keys are tried in order to support key rotation.
-///
-/// The log has the reason of a refusal at info level: it is not an error of the server, as any
-/// client can cause it.
+/// With a v2 part only that is checked, also against `source_ip`, the address that the connection
+/// comes from. With `v2_only` a token without one is refused. All keys are tried, so that they can
+/// be replaced one after the other.
 pub fn validate_token(
-    raw_token: &str,
+    token: &str,
     keys: &[SecretKey],
-    conn_id: usize,
     source_ip: IpAddr,
     v2_only: bool,
 ) -> Result<Accepted, Rejected> {
-    match extract_v2(raw_token) {
-        Some(v2_b64) => validate_v2(v2_b64, keys, conn_id, source_ip),
-        None if v2_only => {
-            info!(
-                "[conn {conn_id}] token rejected: no v2 part (#v2# marker) and server is in v2-only mode"
-            );
-            Err(Rejected::V2Required)
+    let (start_time, key) = match token.split_once(V2_MARKER) {
+        Some((_, v2)) => check_v2(v2, keys, source_ip)?,
+        None if v2_only => return Err(Rejected::V2Required),
+        None => {
+            let (_, start_time, key) = check_v1(token, keys)?;
+            (start_time, key)
         }
-        None => validate_v1(raw_token, keys, conn_id),
-    }
-}
-
-/// The combined token is `<v1>_#v2#<base64 v2 token>`. Return the base64 v2 part if the
-/// `#v2#` marker is present (everything after it; `#` is not in the base64 alphabet).
-fn extract_v2(raw: &str) -> Option<&str> {
-    raw.split_once("#v2#").map(|(_, v2)| v2)
-}
-
-// ── v1: UUID_TIMESTAMP_HMAC-SHA1 ────────────────────────────────────────────────
-
-fn validate_v1(raw_token: &str, keys: &[SecretKey], conn_id: usize) -> Result<Accepted, Rejected> {
-    let (_, start_time, key) = match_v1(raw_token, keys, conn_id)?;
-    info!(
-        "[conn {}] v1 token HMAC accepted by key '{}'",
-        conn_id, key.label
-    );
-    time_window(start_time, conn_id, key.label.clone())
-}
-
-/// Parse a v1 token `UUID_TIMESTAMP_HMAC` and find the key whose HMAC-SHA1 over
-/// `UUID_TIMESTAMP` matches. Returns the UUID, the start time and that key.
-fn match_v1<'t, 'k>(
-    raw_token: &'t str,
-    keys: &'k [SecretKey],
-    conn_id: usize,
-) -> Result<(&'t str, i64, &'k SecretKey), Rejected> {
-    // Token is exactly three underscore-separated fields; the UUID uses hyphens not
-    // underscores, so the first split field is the whole UUID.
-    let parts: Vec<&str> = raw_token.splitn(3, '_').collect();
-    if parts.len() != 3 {
-        debug!(
-            "[conn {}] token parse error: expected 3 parts, got {}",
-            conn_id,
-            parts.len()
-        );
-        return Err(Rejected::ParseError);
-    }
-    let (uuid, ts_str, hmac_b64) = (parts[0], parts[1], parts[2]);
-
-    if uuid.len() != 36 || ts_str.is_empty() || ts_str.len() > 12 {
-        debug!("[conn {conn_id}] token parse error: malformed uuid or timestamp");
-        return Err(Rejected::ParseError);
-    }
-
-    let Ok(start_time) = ts_str.parse::<i64>() else {
-        debug!("[conn {conn_id}] token parse error: invalid timestamp");
-        return Err(Rejected::ParseError);
     };
-
-    // The signed message is exactly "UUID_TIMESTAMP".
-    let message = format!("{uuid}_{ts_str}");
-
-    // What is not base64 is no signature of any key.
-    let key = B64.decode(hmac_b64).ok().and_then(|signature| {
-        keys.iter()
-            .find(|key| signature::sha1_matches(key, message.as_bytes(), &signature))
-    });
-    if let Some(key) = key {
-        Ok((uuid, start_time, key))
-    } else {
-        info!("[conn {conn_id}] token rejected: HMAC mismatch for uuid={uuid}");
-        Err(Rejected::InvalidHmac)
-    }
+    let seconds_early = check_time(start_time)?;
+    Ok(Accepted {
+        // Negative when the client is late: then there is nothing to wait for.
+        sleep_secs: u64::try_from(seconds_early).unwrap_or(0),
+        label: key.label.clone(),
+    })
 }
 
-// ── v2: open-rmbt-udp-ping schema (SHA256, time + IP) ────────────────────────────
-
-fn validate_v2(
-    raw: &str,
-    keys: &[SecretKey],
-    conn_id: usize,
-    source_ip: IpAddr,
-) -> Result<Accepted, Rejected> {
-    let bytes = decode_v2(raw, conn_id).ok_or(Rejected::ParseError)?;
-
-    // The log has no signatures, neither the received nor the correct ones: whoever reads it
-    // could build a valid token from them.
-    let time_u32 = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    debug!("[conn {conn_id}] v2 token: time={time_u32:08x}");
-
-    // The time HMAC identifies the key (keyed, so no cross-key collisions in practice);
-    // the IP HMAC then binds the connecting address.
-    let Some(key) = keys.iter().find(|key| time_matches(&bytes, key, conn_id)) else {
-        info!("[conn {conn_id}] v2 token rejected: HMAC mismatch");
-        return Err(Rejected::InvalidHmac);
-    };
-    if !ip_matches(&bytes, key, source_ip, conn_id) {
-        // Without the address: that is logged for the connection, in full only if wanted.
-        info!("[conn {conn_id}] v2 token rejected: source IP does not match token");
-        return Err(Rejected::InvalidIp);
-    }
-    let label = key.label.clone();
-    info!("[conn {conn_id}] v2 token HMAC+IP accepted by key '{label}'");
-
-    // The 32-bit time field has a periodicity of 2^32 s; reconstruct the absolute
-    // start time as the value nearest to "now".
-    let now = now_secs();
-    let start_time = reconstruct_time(time_u32, now);
-    debug!(
-        "[conn {}] v2 token time: u32={} reconstructed={} now={} (early {}s)",
-        conn_id,
-        time_u32,
-        start_time,
-        now,
-        start_time - now
-    );
-    time_window(start_time, conn_id, label)
-}
-
-/// The 16 bytes of a v2 token. `None` if it is something else.
-fn decode_v2(raw: &str, conn_id: usize) -> Option<[u8; 16]> {
-    let Ok(bytes) = B64.decode(raw) else {
-        debug!("[conn {conn_id}] v2 token parse error: not valid base64");
-        return None;
-    };
-    let length = bytes.len();
-    let bytes = bytes.try_into().ok();
-    if bytes.is_none() {
-        debug!("[conn {conn_id}] v2 token parse error: {length} bytes (expected 16)");
-    }
-    bytes
-}
-
-/// Whether the token was issued with this key.
-fn time_matches(bytes: &[u8; 16], key: &SecretKey, conn_id: usize) -> bool {
-    let matches = signature::sha256_starts_with(key, &[&bytes[..4]], &bytes[4..12]);
-    let result = if matches { "matches" } else { "no match" };
-    debug!(
-        "[conn {conn_id}] v2 key '{}': time HMAC {result}",
-        key.label
-    );
-    matches
-}
-
-/// Whether the token was issued for this address.
-fn ip_matches(bytes: &[u8; 16], key: &SecretKey, source_ip: IpAddr, conn_id: usize) -> bool {
-    let signed = [&bytes[..4], &mapped_ipv6(source_ip)];
-    let matches = signature::sha256_starts_with(key, &signed, &bytes[12..]);
-    let result = if matches { "matches" } else { "MISMATCH" };
-    debug!("[conn {conn_id}] v2 key '{}': ip HMAC {result}", key.label);
-    matches
-}
-
-// ── /ip check: v1 identifies the key, v2 tells whether the IP matches ──────────
-
-/// Result of checking the token sent to `/ip`.
+/// A valid token that was sent to `/ip`.
 pub struct IpToken<'k> {
     /// The key that validated the v1 token; it signs the `/ip` answer.
     pub key: &'k SecretKey,
     /// The open test UUID at the start of the v1 token (canonical text, no "O").
     pub open_test_uuid: String,
-    /// True if the v2 token, checked with the same key, is valid for `source_ip`:
-    /// the control server issued it for the address this server sees.
-    pub matching_ip: bool,
+    /// Whether the v2 part, checked with the same key, was issued for the address that this server
+    /// sees, and if not, why.
+    pub matching_ip: Result<(), Rejected>,
 }
 
-/// Check a token sent to `/ip`, as the speed test would: the v1 part must be
-/// valid (HMAC and time window); it identifies the key, which also signs the
-/// answer.  The v2 part, if any, is checked with that same key and only
-/// reported via [`IpToken::matching_ip`]; it never causes a rejection.
+/// Check a token sent to `/ip`. The v1 part must be valid, as for a measurement: it identifies the
+/// key, which also signs the answer. The v2 part is checked with that same key, and never causes a
+/// refusal. An early client is answered right away.
 pub fn check_ip_token<'k>(
-    raw_token: &str,
+    token: &str,
     keys: &'k [SecretKey],
-    conn_id: usize,
     source_ip: IpAddr,
 ) -> Result<IpToken<'k>, Rejected> {
-    let (v1, v2) = match raw_token.split_once("_#v2#") {
+    let (v1, v2) = match token.split_once("_#v2#") {
         Some((v1, v2)) => (v1, Some(v2)),
-        None => (raw_token, None),
+        None => (token, None),
     };
-    let (uuid, start_time, key) = match_v1(v1, keys, conn_id)?;
-    // No sleeping: an early /ip call is answered right away.
-    window_check(start_time, conn_id)?;
-
-    let matching_ip = v2
-        .and_then(|raw| decode_v2(raw, conn_id))
-        .is_some_and(|bytes| {
-            time_matches(&bytes, key, conn_id) && ip_matches(&bytes, key, source_ip, conn_id)
-        });
-    info!(
-        "[conn {}] ip check token accepted by key '{}'; matching_ip={}",
-        conn_id, key.label, matching_ip
-    );
+    let (uuid, start_time, key) = check_v1(v1, keys)?;
+    check_time(start_time)?;
+    let matching_ip = match v2 {
+        Some(v2) => check_v2(v2, slice::from_ref(key), source_ip).map(|_| ()),
+        None => Err(Rejected::V2Required),
+    };
     Ok(IpToken {
         key,
         open_test_uuid: uuid.to_string(),
@@ -268,38 +160,68 @@ pub fn check_ip_token<'k>(
     })
 }
 
-// ── Shared helpers ──────────────────────────────────────────────────────────────
-
-/// Apply the early/late accept window (identical for v1 and v2).
-fn time_window(start_time: i64, conn_id: usize, label: String) -> Result<Accepted, Rejected> {
-    let seconds_early = window_check(start_time, conn_id)?;
-    // Negative when the client is late: then there is nothing to wait for.
-    let sleep_secs = u64::try_from(seconds_early).unwrap_or(0);
-    if sleep_secs > 0 {
-        debug!("[conn {conn_id}] client is {sleep_secs}s early; will sleep");
+/// Find the key that a v1 token was issued with. Returns the UUID, the start time and that key.
+fn check_v1<'t, 'k>(
+    token: &'t str,
+    keys: &'k [SecretKey],
+) -> Result<(&'t str, i64, &'k SecretKey), Rejected> {
+    // The UUID has hyphens, not underscores.
+    let parts: Vec<&str> = token.splitn(3, '_').collect();
+    let &[uuid, time, signature] = parts.as_slice() else {
+        return Err(Rejected::ParseError("expected 3 parts"));
+    };
+    if uuid.len() != 36 || time.len() > 12 {
+        return Err(Rejected::ParseError("wrong length of UUID or time"));
     }
-    Ok(Accepted { sleep_secs, label })
+    let start_time = time
+        .parse()
+        .map_err(|_| Rejected::ParseError("the time is not a number"))?;
+
+    let signed = format!("{uuid}_{time}");
+    // What is not base64 is no signature of any key.
+    let signature = B64.decode(signature).map_err(|_| Rejected::InvalidHmac)?;
+    let key = keys
+        .iter()
+        .find(|key| signature::sha1_matches(key, signed.as_bytes(), &signature))
+        .ok_or(Rejected::InvalidHmac)?;
+    Ok((uuid, start_time, key))
 }
 
-/// Check the early/late accept window.  Returns how many seconds early the
-/// client is (zero or negative when on time or late).
-fn window_check(start_time: i64, conn_id: usize) -> Result<i64, Rejected> {
-    let now = now_secs();
-    let seconds_early = start_time - now; // positive → client is early
-    let seconds_late = now - start_time; // positive → client is late
+/// Find the key that a v2 token was issued with, and check the address. Returns the start time and
+/// that key.
+fn check_v2<'k>(
+    v2: &str,
+    keys: &'k [SecretKey],
+    source_ip: IpAddr,
+) -> Result<(i64, &'k SecretKey), Rejected> {
+    let bytes = B64
+        .decode(v2)
+        .map_err(|_| Rejected::ParseError("v2 is not base64"))?;
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| Rejected::ParseError("v2 does not have 16 bytes"))?;
+    let (time, time_hmac, ip_hmac) = (&bytes[..4], &bytes[4..12], &bytes[12..]);
 
-    if seconds_early > MAX_ACCEPT_EARLY {
-        let reason = format!(
-            "token not valid yet: client is {seconds_early}s early (max {MAX_ACCEPT_EARLY})"
-        );
-        info!("[conn {conn_id}] token rejected: {reason}");
-        return Err(Rejected::TooEarly { reason });
+    let key = keys
+        .iter()
+        .find(|key| signature::sha256_starts_with(key, &[time], time_hmac))
+        .ok_or(Rejected::InvalidHmac)?;
+    if !signature::sha256_starts_with(key, &[time, &mapped_ipv6(source_ip)], ip_hmac) {
+        return Err(Rejected::InvalidIp);
     }
-    if seconds_late > MAX_ACCEPT_LATE {
-        let reason =
-            format!("token expired: client is {seconds_late}s late (max {MAX_ACCEPT_LATE})");
-        info!("[conn {conn_id}] token rejected: {reason}");
-        return Err(Rejected::TooLate { reason });
+    let time_u32 = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    Ok((reconstruct_time(time_u32, now_secs()), key))
+}
+
+/// Whether the client comes at the right time. Returns how many seconds early it is, which is
+/// negative if it is late.
+fn check_time(start_time: i64) -> Result<i64, Rejected> {
+    let seconds_early = start_time - now_secs();
+    if seconds_early > MAX_ACCEPT_EARLY {
+        return Err(Rejected::TooEarly(seconds_early));
+    }
+    if -seconds_early > MAX_ACCEPT_LATE {
+        return Err(Rejected::TooLate(-seconds_early));
     }
     Ok(seconds_early)
 }

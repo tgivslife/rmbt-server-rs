@@ -761,14 +761,19 @@ fn the_log_has_no_signatures() {
     let mut id = 0;
     for over_websocket in [false, true] {
         for (key, ip, answer, logged) in [
-            ("wrong", local, "ERR\n", "v2 key 'new': time HMAC no match"),
+            ("wrong", local, "ERR\n", "v2 token rejected: HMAC mismatch"),
             (
                 "new-secret",
                 other,
                 "ERR\n",
-                "v2 key 'new': ip HMAC MISMATCH",
+                "v2 token rejected: source IP does not match token",
             ),
-            ("new-secret", local, "OK\n", "v2 key 'new': ip HMAC matches"),
+            (
+                "new-secret",
+                local,
+                "OK\n",
+                "v2 token HMAC accepted by key 'new'",
+            ),
         ] {
             let token = make_test_token(key, UUID, now, ip.parse().unwrap());
             let mut c = Client::connect(connect(p.tcp), over_websocket);
@@ -827,7 +832,11 @@ fn a_refused_token_is_no_error_of_the_server() {
     let v2 = |key, start, ip: &str| make_test_token(key, UUID, start, ip.parse().unwrap());
     let local = "127.0.0.1";
     let any = [
-        (v1("wrong", now), "token rejected: HMAC mismatch for uuid="),
+        (
+            "abc".into(),
+            "v1 token rejected: malformed, expected 3 parts",
+        ),
+        (v1("wrong", now), "v1 token rejected: HMAC mismatch; uuid="),
         (v2("wrong", now, local), "v2 token rejected: HMAC mismatch"),
         (
             v2("new-secret", now, "192.0.2.1"),
@@ -835,17 +844,14 @@ fn a_refused_token_is_no_error_of_the_server() {
         ),
         (
             v1("new-secret", now + 600),
-            "token rejected: token not valid yet: ",
+            "v1 token rejected: token not valid yet: ",
         ),
         (
             v2("new-secret", now - 600, local),
-            "token rejected: token expired: ",
+            "v2 token rejected: token expired: ",
         ),
     ];
-    let only_v2 = [(
-        v1("new-secret", now),
-        "token rejected: no v2 part (#v2# marker) and server is in v2-only mode",
-    )];
+    let only_v2 = [(v1("new-secret", now), "v1 token rejected: no v2 part")];
     for (extra, tokens) in [(&[][..], &any[..]), (&["--v2-only"][..], &only_v2[..])] {
         let mut p = Program::start(extra);
         for (id, (token, logged)) in (1..).zip(tokens) {
@@ -860,6 +866,35 @@ fn a_refused_token_is_no_error_of_the_server() {
         }
         let log = p.log();
         assert!(!log.iter().any(|line| line.contains("[ERROR]")), "{log:#?}");
+    }
+}
+
+/// With the UUID, so that the test can be found on the control server.
+#[test]
+fn a_token_refused_by_ip_is_in_the_log() {
+    let mut p = Program::start(&[]);
+    let body = format!(r#"{{"token":"{}"}}"#, make_v1("wrong", UUID, now_secs()));
+    let length = body.len();
+    let head = format!("Content-Type: application/json\r\nContent-Length: {length}\r\n");
+    let answer = request(p.tcp, &format!("POST /ip HTTP/1.1\r\n{head}\r\n{body}"));
+    assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+    let line = format!("[INFO ] [conn 1] token rejected: HMAC mismatch; uuid={UUID}");
+    assert!(p.logged(&line), "{:#?}", p.log());
+}
+
+/// The README tells to look for the v1 tokens before `--v2-only` is used.
+#[test]
+fn the_log_has_the_version_and_the_key_of_a_token() {
+    let mut p = Program::start(&[]);
+    let now = now_secs();
+    let local = "127.0.0.1".parse().unwrap();
+    for (id, (version, token)) in (1..).zip([
+        ("v1", make_v1("old-secret", UUID, now)),
+        ("v2", make_test_token("old-secret", UUID, now, local)),
+    ]) {
+        request(p.tcp, &format!("{UPGRADE}TOKEN {token}\nQUIT\n"));
+        let line = format!("[conn {id}] {version} token HMAC accepted by key 'old'; uuid={UUID}");
+        assert!(p.logged(&line), "{:#?}", p.log());
     }
 }
 

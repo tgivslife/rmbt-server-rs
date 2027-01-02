@@ -1,6 +1,7 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use log::info;
 use serde_json::Value;
 use std::io::{self, Read};
 use std::net::IpAddr;
@@ -10,7 +11,7 @@ use crate::config::SecretKey;
 use crate::events::ConnInfo;
 use crate::json::Json;
 use crate::logger::cut_long_words;
-use crate::protocol::token::{Rejected, check_ip_token};
+use crate::protocol::token::{Rejected, check_ip_token, uuid_of};
 use crate::signature::{self, mapped_ipv6};
 use crate::stream::Transport;
 
@@ -208,8 +209,11 @@ pub fn ip_response(
     match token {
         None => note.push_str(", no token, unsigned"),
         Some(token) => {
-            let checked = check_ip_token(token, keys, conn_id, public)
-                .map_err(|rejected| ("403 Forbidden", token_error(&rejected)))?;
+            let checked = check_ip_token(token, keys, public).map_err(|rejected| {
+                let uuid = uuid_of(token);
+                info!("[conn {conn_id}] token rejected: {rejected}; uuid={uuid}");
+                ("403 Forbidden", token_error(&rejected))
+            })?;
             // The v1 token starts with the open test UUID (without the "O" prefix).
             let uuid = parse_uuid(&checked.open_test_uuid).ok_or_else(|| {
                 (
@@ -219,11 +223,15 @@ pub fn ip_response(
             })?;
             let signature = ip_signature(checked.key, public, &uuid);
             json = json
-                .bool("matching_ip", checked.matching_ip)
+                .bool("matching_ip", checked.matching_ip.is_ok())
                 .str("signature", &B64.encode(signature));
+            let matching_ip = match checked.matching_ip {
+                Ok(()) => "true".to_string(),
+                Err(reason) => format!("false ({reason})"),
+            };
+            let label = &checked.key.label;
             note.push_str(&format!(
-                ", key '{}', matching_ip={}, signed",
-                checked.key.label, checked.matching_ip
+                ", key '{label}', matching_ip={matching_ip}, signed"
             ));
         }
     }
@@ -237,10 +245,8 @@ pub fn ip_response(
 /// Message for a token the `/ip` check refuses.
 fn token_error(rejected: &Rejected) -> String {
     match rejected {
-        Rejected::TooEarly { reason } | Rejected::TooLate { reason } => {
-            format!("invalid token: {reason}")
-        }
-        Rejected::ParseError => "invalid token: malformed".into(),
+        Rejected::TooEarly(_) | Rejected::TooLate(_) => format!("invalid token: {rejected}"),
+        Rejected::ParseError(_) => "invalid token: malformed".into(),
         _ => "invalid token".into(),
     }
 }
