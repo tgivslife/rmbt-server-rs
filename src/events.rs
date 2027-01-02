@@ -13,11 +13,11 @@
 //!
 //! Logstash parses the syslog envelope and the `json` filter turns the body into typed,
 //! queryable fields. Sending is fire-and-forget (UDP, errors ignored) so logging never
-//! blocks connection handling. Unlike the UDP-ping server, every connection is logged
-//! (connections are comparatively low-frequency), so there is no rate limiting.
+//! blocks connection handling. Every connection is reported, also in a flood with tens of
+//! thousands a second: the collector has to limit what it keeps.
 //!
 //! Events per connection:
-//! * `connect` — a connection was accepted (anonymised client, TLS or plain);
+//! * `connect` — a worker has taken the connection (anonymised client, TLS or plain);
 //! * `refused` — instead of all others, if the server is busy or the address has too many;
 //! * `auth` — token validity: accepted / rejected / not-checked, with uuid, token type
 //!   (v1/v2) and the matched secret label;

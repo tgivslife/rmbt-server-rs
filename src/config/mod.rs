@@ -13,9 +13,8 @@ use constants::{
 pub mod constants;
 pub mod parser;
 
-/// A single HMAC secret key loaded from the `secret.key` file.
-/// The C reference supports multiple keys (for key rotation) each with a label
-/// that is printed in logs when that key successfully validates a token.
+/// A key that tokens are signed with, from the `secret.key` file. There can be several: one for
+/// each control server, or the old and the new one while a key is replaced.
 #[derive(Clone)]
 pub struct SecretKey {
     /// The raw key bytes, for HMAC-SHA1 and HMAC-SHA256.
@@ -68,8 +67,7 @@ pub struct Config {
     /// Path to the secret.key file (multi-key, one per line).
     pub secret_key_path: String,
     /// When false, measurement tokens are accepted without HMAC verification.
-    /// Useful for testing. Mirrors C's `CHECK_TOKEN` constant.  Does not apply
-    /// to `/ip`, which always checks the token it is given.
+    /// Useful for testing. Does not apply to `/ip`, which always checks the token it is given.
     pub check_token: bool,
     /// When true, only v2 tokens (SHA256, open-rmbt-udp-ping schema, bound to source
     /// IP + time) are accepted; legacy v1 tokens are rejected.

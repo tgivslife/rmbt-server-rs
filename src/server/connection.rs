@@ -121,7 +121,7 @@ fn measure(
     serve_commands(conn, stream, uuid, shared, &mut outcome.stats)
 }
 
-/// Apply socket-level I/O timeout (mirrors C's `SO_RCVTIMEO`/`SO_SNDTIMEO`).
+/// Limit how long a single read or write may wait for the client.
 fn set_timeouts(conn: &ConnInfo, tcp: &Tcp, shared: &Shared) -> Result<(), EndReason> {
     let timeout = Some(shared.config.socket_timeout);
     let socket = tcp.socket();
@@ -261,8 +261,7 @@ pub(super) fn client_name(addr: &SocketAddr, full: bool) -> String {
 
 /// Truncate an address to avoid storing personal data in logs: the last
 /// octet for IPv4 (keeping a /24), or everything past the first 48 bits for
-/// IPv6 (keeping a /48, the usual site-allocation boundary) — identical to
-/// the C reference's behaviour.
+/// IPv6 (keeping a /48, the usual site-allocation boundary).
 pub fn anonymise_addr(addr: &SocketAddr) -> String {
     match addr.ip() {
         IpAddr::V4(v4) => {

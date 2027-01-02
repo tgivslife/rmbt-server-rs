@@ -1,6 +1,6 @@
 // Based on open-rmbt-server by RTR-NetTest (Apache-2.0), modified. See NOTICE.
 
-// Protocol constants matching the RMBT specification and the C reference (config.h).
+//! Fixed values: those of the RMBT protocol, and the limits of the server.
 
 /// The first line that a client gets. It has the version of open-rmbt-server whose protocol this
 /// is, not the version of this program: RTR's web client uses chunks of more than 4 KiB only if it
@@ -51,7 +51,7 @@ pub const MAX_LINE_LENGTH: usize = 1024;
 /// be lowered (e.g. to 10s) to tighten the slow-client / slowloris worker-hold window;
 /// the trade-off is that very slow but legitimate links get less headroom (a single
 /// blocking download write or upload chunk must then complete within the shorter
-/// window), so it is left at the reference value of 30s.
+/// window), so it is left at 30s, as in the original.
 pub const SOCKET_TIMEOUT_SECS: u64 = 30;
 
 /// How long a client may take until it has sent its token, or for a whole `/ip` or `/version`

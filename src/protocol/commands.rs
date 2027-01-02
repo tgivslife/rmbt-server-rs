@@ -17,7 +17,6 @@ const ACCEPT_LINE: &str = "ACCEPT GETCHUNKS GETTIME PUT PUTNORESULT PING QUIT\n"
 
 /// Main command dispatch loop — runs after the greeting/auth phase succeeds.
 ///
-/// Mirrors the infinite `for(;;)` loop in the C reference's `handle_connection()`.
 /// Each iteration sends the ACCEPT line and waits for one command. All of them together may take
 /// up to `measurement_limit`, and each upload up to `upload_limit`.
 pub fn run_commands(
@@ -285,7 +284,7 @@ fn handle_put(
 /// `PING`
 ///
 /// Immediately reply `PONG`, wait for "OK", then send `TIME <ns>`.
-/// The measured time is from PONG-sent to OK-received, matching the C code.
+/// The time starts just before `PONG` is sent and ends when "OK" has arrived.
 fn handle_ping(stream: &mut Stream, stats: &mut ConnStats) -> io::Result<()> {
     let start = Instant::now();
 

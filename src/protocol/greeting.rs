@@ -23,10 +23,7 @@ pub struct Greeting {
     pub label: String,
 }
 
-/// Run the RMBT greeting/authentication phase.
-///
-/// Mirrors the C reference's `handle_connection()` up to and including the
-/// CHUNKSIZE line:
+/// Run the RMBT greeting/authentication phase:
 ///
 /// ```text
 /// S → C:  RMBTv<version>\n

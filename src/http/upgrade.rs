@@ -26,9 +26,7 @@ pub enum Upgrade {
 
 /// Detect the HTTP upgrade type, complete the handshake, and return a `Stream`.
 ///
-/// Called for every new connection when the server operates in HTTP/WebSocket
-/// mode (always, matching the C reference's `-w` behaviour which is now the
-/// default).  Requests to `/ip` (any method) are answered by the IP check
+/// Called for every new connection. Requests to `/ip` (any method) are answered by the IP check
 /// instead, and requests to `/version` by the version endpoint.
 ///
 /// `add_hsts` appends a `Strict-Transport-Security` header to the HTTP
