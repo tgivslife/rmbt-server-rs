@@ -992,15 +992,30 @@ fn clients_cannot_forge_the_log() {
 
 // ── Startup and shutdown ────────────────────────────────────────────────────────
 
+fn help() -> String {
+    String::from_utf8(run(&["--help"]).stdout).unwrap()
+}
+
 #[test]
 fn the_help_has_all_log_levels() {
-    let help = String::from_utf8(run(&["--help"]).stdout).unwrap();
-    let line = help.lines().find(|line| line.contains("-log LEVEL"));
-    let levels = line.unwrap().split_once("Log level: ").unwrap().1;
     let all: Vec<_> = LevelFilter::iter()
         .map(|level| level.as_str().to_lowercase())
         .collect();
-    assert_eq!(levels, format!("{} (default: off)", all.join(" | ")));
+    let (last, others) = all.split_last().unwrap();
+    let levels = format!("{} or {last}. Default: off.", others.join(", "));
+    let help = help();
+    let line = help.lines().find(|line| line.contains("-log LEVEL"));
+    assert!(line.unwrap().ends_with(&levels), "{line:?}");
+}
+
+/// Many terminals are 80 characters wide. In a Windows console, an empty line follows one that is
+/// just as wide. How wide a tab is depends on the terminal.
+#[test]
+fn the_help_fits_into_a_terminal() {
+    for line in help().lines() {
+        assert!(line.chars().count() < 80, "{line}");
+        assert!(!line.contains('\t'), "{line}");
+    }
 }
 
 #[test]
@@ -1045,6 +1060,7 @@ fn a_server_that_cannot_start_says_why() {
             [&tcp[..], &["-t", "0"]].concat(),
             "invalid number of worker threads: '0'",
         ),
+        (vec!["--v2only"], "unknown option '--v2only', see --help"),
     ] {
         let without_log = run(&args);
         assert_eq!(without_log.status.code(), Some(1), "{args:?}");

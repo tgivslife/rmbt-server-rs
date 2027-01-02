@@ -66,6 +66,40 @@ pub struct Cli {
     pub tls_addrs: Vec<SocketAddr>,
 }
 
+const HELP: &str = "\
+rmbt-server — RMBT network measurement server
+
+Usage: rmbt-server [OPTIONS]
+
+  -l ADDRESS        Listen for plain TCP. Off by default.
+  -L ADDRESS        Listen for TLS. Default with a certificate: [::]:443 and
+                    0.0.0.0:443.
+  -c PATH           Certificate (PEM). Without it there is no TLS.
+  -k PATH           Private key of the certificate (PEM).
+  --tls13-only      Refuse TLS 1.2.
+  --hsts            Tell browsers to use only HTTPS for this host, for a year.
+  -S PATH           Key file. Default: secret.key.
+  -t N              Number of workers, which is how many connections are served
+                    at the same time. Default: 200.
+  --logins-per-address N
+                    How many workers one address may hold without a login.
+                    Default: a quarter of them, at least 20. 0 for no limit.
+  --no-token-check  Accept any token for a measurement. Only for tests. /ip
+                    still checks tokens.
+  --v2-only         Accept only v2 tokens for a measurement. Does not apply to
+                    /ip.
+  -log LEVEL        off, error, warn, info, debug or trace. Default: off.
+  --syslog ADDRESS  Send events to this IP address, such as 10.0.0.5, or
+                    10.0.0.5:1514 for another port than 514.
+  --log-full-ip     Full client addresses in log and events, instead of
+                    203.0.113.*.
+  -h, --help        Show this help.
+  -v, --version     Show the version.
+
+An address to listen on is a port (443, only IPv4) or an IP address with a port
+(127.0.0.1:443, [::]:443). -l and -L can be given several times.
+";
+
 /// Parse the command-line arguments into the final configuration.
 /// Returns `None` if the process should exit after printing (--help/--version).
 pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
@@ -97,18 +131,14 @@ pub fn parse_cli(args: &[String]) -> anyhow::Result<Option<Cli>> {
             "--syslog" => config.syslog_target = Some(parse_syslog_target(value()?)?),
             "--log-full-ip" => config.log_full_ip = true,
             "--help" | "-h" => {
-                print_help();
+                print!("{HELP}");
                 return Ok(None);
             }
             "-v" | "--version" => {
                 println!("rmbt-server {}", env!("RMBT_SERVER_VERSION"));
                 return Ok(None);
             }
-            unknown => {
-                eprintln!("unknown option '{unknown}'\n");
-                print_help();
-                std::process::exit(1);
-            }
+            unknown => anyhow::bail!("unknown option '{unknown}', see --help"),
         }
     }
 
@@ -184,33 +214,4 @@ fn parse_log_level(s: &str) -> anyhow::Result<LevelFilter> {
     s.parse().ok().with_context(|| {
         format!("invalid log level: '{s}' (expected off, error, warn, info, debug or trace)")
     })
-}
-
-fn print_help() {
-    println!(
-        "rmbt-server — RMBT network measurement server\n\
-         \n\
-         USAGE:\n\
-         \trmbt-server [OPTIONS]\n\
-         \n\
-         OPTIONS:\n\
-         \t-l ADDRESS   TCP listen address  (no default; TCP disabled unless specified)\n\
-         \t-L ADDRESS   TLS listen address  (default: [::]:443 and 0.0.0.0:443)\n\
-         \t-c PATH      TLS certificate file (PEM)\n\
-         \t-k PATH      TLS private key file (PEM)\n\
-         \t--tls13-only Restrict TLS to version 1.3 (reject TLS 1.2)\n\
-         \t--hsts       Send an HSTS header (Strict-Transport-Security: max-age=31536000) on TLS responses\n\
-         \t-S PATH      Secret key file (default: secret.key)\n\
-         \t-t N         Worker thread count  (default: 200)\n\
-         \t--logins-per-address N  Workers that one address may hold without a login (default: a quarter of -t, at least 20; 0: no limit)\n\
-         \t--no-token-check  Accept all measurement tokens without HMAC verification (testing/debugging only; /ip still checks tokens)\n\
-         \t--v2-only    Accept only v2 tokens (SHA256, IP+time bound); reject legacy v1 tokens (measurement only; /ip still needs the v1 part)\n\
-         \t-log LEVEL   Log level: off | error | warn | info | debug | trace (default: off)\n\
-         \t--syslog ADDRESS  Send structured per-connection events as UDP RFC 5424 to ADDRESS (IP or IP:port; port default 514)\n\
-         \t--log-full-ip  Log the full client IP (default: anonymised, last octet dropped for IPv4, past /48 for IPv6)\n\
-         \t-h, --help   Show this help\n\
-         \t-v, --version Print version\n\
-         \n\
-         ADDRESS examples: \"443\", \"0.0.0.0:443\", \"[::]:443\"\n"
-    );
 }
