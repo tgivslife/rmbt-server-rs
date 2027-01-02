@@ -8,6 +8,19 @@ It is based on [open-rmbt-server](https://github.com/rtr-nettest/open-rmbt-serve
 RTR-NetTest and has the same protocol, tokens and options. What it does differently is listed
 [below](#differences-from-the-original).
 
+## How it works
+
+A measurement goes like this:
+
+1. The client, such as an app or a website, asks the **control server** for a measurement.
+2. The control server answers with the address of a measurement server and a signed token.
+3. The client shows the token to the **measurement server**, which is this program, and measures. At the
+   end it sends its results to the control server.
+
+So for real measurements you need a control server as well, such as
+[RTR's](https://github.com/rtr-nettest/open-rmbt-control). Both servers have the same
+[secret key](#key-file). To try this server, you need neither a control server nor a key.
+
 ## Download
 
 The [releases page](https://github.com/tgivslife/rmbt-server-rs/releases) has the program for each
@@ -38,8 +51,20 @@ It reports the last git tag as its version, or `0.0.0-dev` if there is none. The
 
 ## Try it
 
+On Linux, in the folder with the download:
+
 ```sh
-rmbt-server -l 127.0.0.1:8080 --no-token-check -log info
+tar xzf rmbt-server-linux-x64.tar.gz
+cd rmbt-server
+./rmbt-server -l 127.0.0.1:8080 --no-token-check -log info
+```
+
+On Windows, unpack the zip file, open PowerShell in its folder `rmbt-server`, and start
+`.\rmbt-server.exe` with the same options.
+
+The server now runs until you press Ctrl+C. In a second terminal, or in a browser, ask for its version:
+
+```sh
 curl http://127.0.0.1:8080/version
 ```
 
@@ -50,10 +75,17 @@ curl http://127.0.0.1:8080/version
 1. Put the secret key of your control server into a [key file](#key-file).
 2. Get a certificate for the name of the server, as PEM files: the certificate with its chain, and the
    private key.
-3. Start the server:
+3. On Linux, allow the program to use port 443, as normally only root may use ports below 1024. Repeat
+   this for each new version, or use a higher port, such as `-L '[::]:8443'` in the next step:
 
    ```sh
-   rmbt-server -c fullchain.pem -k privkey.pem -S secret.key -log info
+   sudo setcap cap_net_bind_service=+ep rmbt-server
+   ```
+
+4. Start the server:
+
+   ```sh
+   ./rmbt-server -c fullchain.pem -k privkey.pem -S secret.key -log info
    ```
 
 It now takes TLS connections on port 443, over IPv4 and IPv6. All settings are on the command line,
@@ -64,8 +96,6 @@ change.
   not start. Times are in the time zone of the system, in a container usually UTC, and end with the
   difference from UTC, such as `+02:00`. The last line of a connection has the reason why it ended,
   such as `(quit)`, see [Events](#events).
-- **Ports below 1024** need a permission on Linux: `sudo setcap cap_net_bind_service=+ep rmbt-server`,
-  with the path of your program, again for each new version.
 - **No proxy in front:** the server has to see the address of the client itself, for v2 tokens and
   for `/ip`.
 - **Open files:** on Linux each connection needs one, and with the default settings there can be 1,800
@@ -92,13 +122,30 @@ docker run -d --name rmbt-server --network host \
   -L '[::]:8443' -c fullchain.pem -k privkey.pem -S secret.key -log info
 ```
 
+The same for Docker Compose:
+
+```yaml
+services:
+  rmbt-server:
+    image: stsdockerhub/rmbt-server:v0.3.1
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 15s
+    volumes:
+      - /srv/rmbt-server:/etc/rmbt-server:ro
+    command: -L [::]:8443 -c fullchain.pem -k privkey.pem -S secret.key -t ${WORKERS:-200} -log info
+```
+
+Compose can take parts of it from variables, here the number of workers from `WORKERS`, or 200 without it.
+The variables can also be in a file `.env` next to it. The server itself reads no options from variables.
+
 - **`--network host`:** the server uses the network of the machine directly. Otherwise it may see an
   address of Docker instead of the one of the client. Then it refuses v2 tokens, and all clients share
   the [limit for one address](#limits).
 - **Not root:** the server runs as user 10001. This user has to be able to read the files, and cannot
   open ports below 1024 with `--network host`.
 - **Smaller image:** the tag of a version with `-distroless` at the end, or `distroless` for the newest one.
-  It has the same server but no shell, takes about 35 instead of 86 MB, and gives security scanners less to
+  It has the same server but no shell, takes about 36 instead of 87 MB, and gives security scanners less to
   report.
 - **Your own image:** `docker build -t rmbt-server .`, for the smaller one with
   `--build-arg BASE=gcr.io/distroless/cc-debian13`.
@@ -107,7 +154,7 @@ docker run -d --name rmbt-server --network host \
 
 ## Kubernetes
 
-[kubernetes.yaml](packaging/kubernetes.yaml) is an example that starts one server on each machine with a
+[kubernetes.yaml](https://github.com/tgivslife/rmbt-server-rs/blob/main/packaging/kubernetes.yaml) is an example that starts one server on each machine with a
 certain label. How to use it is at the top of the file. If you write your own:
 
 - **Address of the client:** use `hostNetwork`, or a Service with `externalTrafficPolicy: Local`. With
@@ -141,6 +188,18 @@ seconds.
 This was measured with one core of a fast desktop processor (AMD Ryzen 9 7950X), TLS and simulated lines,
 with RTR's Rust client and a version of it that uploads like RTR's apps. A slower processor needs lower
 numbers.
+
+**The line of the server** sets a limit as well. All clients that measure at the same time share it, and if
+it is full, the results are too low. RTR's clients measure with 3 to 5 connections each, so `-t` should be at
+most:
+
+```text
+3 x speed of the server's line / speed of the clients' lines
+```
+
+With 1 Gbit/s for the server and up to 100 Mbit/s for the clients, that is 30. In a test with 20 such
+clients, all results were right with it. With `-t 250` all were too low, some of them only a fifth.
+Clients with 1 Gbit/s need a server with a faster line than that.
 
 ## Options
 
@@ -262,11 +321,13 @@ or `stop_grace_period: 15s` in Compose.
 
 ## `/version` and `/ip`
 
-`GET /version` answers with the version and the git branch:
+`GET /version` answers with the version:
 
 ```json
-{"version":"v0.0.0-dev(main)"}
+{"version":"v1.2.3"}
 ```
+
+If you build the program yourself, the git branch may follow, such as `v1.2.3(main)`.
 
 `HEAD /version` gets the same without the content. Some monitoring tools ask this way.
 
@@ -362,7 +423,7 @@ cargo fmt
 ```
 
 GitHub runs these checks on Linux and Windows for each push to `main` and each pull request, see
-[ci.yml](.github/workflows/ci.yml).
+[ci.yml](https://github.com/tgivslife/rmbt-server-rs/blob/main/.github/workflows/ci.yml).
 
 A new version is made by a tag that starts with `v`:
 
@@ -372,7 +433,7 @@ git push origin v1.0.0
 ```
 
 GitHub then tests and builds the program, puts it on the releases page and both images on Docker Hub,
-see [release.yml](.github/workflows/release.yml).
+see [release.yml](https://github.com/tgivslife/rmbt-server-rs/blob/main/.github/workflows/release.yml).
 
 All tests are in `tests/`, in the same folders as the code in `src/` that they test. List a new file in
 `tests/main.rs` or in the `mod.rs` of its folder, otherwise it does not run.
